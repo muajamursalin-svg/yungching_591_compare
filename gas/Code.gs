@@ -22,7 +22,7 @@ function doGet(e) {
   try {
     const action = e.parameter.action;
     if (action === "ping") {
-      return ContentService.createTextOutput(JSON.stringify({ status: "ok", version: "2026-11-29-liff-live-watch-v3" })).setMimeType(ContentService.MimeType.JSON);
+      return ContentService.createTextOutput(JSON.stringify({ status: "ok", version: "2026-11-29-liff-only-v4" })).setMimeType(ContentService.MimeType.JSON);
     }
     const scriptProps = PropertiesService.getScriptProperties();
 
@@ -175,7 +175,6 @@ function doPost(e) {
         const shopId = params.shop_id || "";
 
         if (action === "get_latest_report") {
-          handleGetLatestReport(tursoUrl, tursoToken, lineToken, replyToken, userId, liffUrl);
           continue;
         }
 
@@ -289,7 +288,6 @@ function doPost(e) {
         let userShops = getUserSavedShops(tursoUrl, tursoToken, userId);
 
         if (userMsg === "查詢是否完成" || userMsg === "🔍 查詢是否完成" || userMsg === "領取最新報告" || userMsg === "最新報告" || userMsg === "📥 領取最新報告" || userMsg === "領取報告") {
-          handleGetLatestReport(tursoUrl, tursoToken, lineToken, replyToken, userId, liffUrl);
           continue;
         }
 
@@ -838,15 +836,6 @@ function buildQuickReply(userShops) {
   }
 
   if (items.length === 0) return null;
-  items.push({
-    type: "action",
-    action: {
-      type: "postback",
-      label: "🔍 查詢是否完成",
-      data: "action=get_latest_report",
-      displayText: "查詢是否完成"
-    }
-  });
   return { items: items };
 }
 
@@ -1448,18 +1437,11 @@ function buildLiveWatchBtn(liffUrl, userId, platform, shopId, sinceStr) {
 }
 
 /**
- * 取得任務追蹤按鈕組 (主按鈕：LIFF 即時進度頁；次按鈕：聊天室查詢備用)
+ * 取得任務追蹤按鈕組 (統一只顯示 LIFF 即時進度與結果按鈕)
  */
 function getTrackingButtons(liffUrl, userId, platform, shopId, sinceStr) {
   const watchBtn = buildLiveWatchBtn(liffUrl, userId, platform, shopId, sinceStr);
-  if (!watchBtn) return [getLatestReportBtn()];
-  return [
-    watchBtn,
-    {
-      style: "secondary",
-      action: getLatestReportBtn().action
-    }
-  ];
+  return watchBtn ? [watchBtn] : null;
 }
 
 /**
