@@ -76,6 +76,92 @@
       <div>{{ error }}</div>
     </div>
 
+    <!-- 即時排隊與比對進度追蹤視圖 -->
+    <div v-else-if="watchingMode" class="p-4 max-w-xl mx-auto space-y-4">
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-2.5">
+            <span v-if="watchStage === 'ERROR'" class="text-2xl">⚠️</span>
+            <span v-else class="inline-block w-3 h-3 rounded-full bg-emerald-500 animate-ping"></span>
+            <div>
+              <div class="text-xs text-slate-400 font-medium">即時任務追蹤</div>
+              <div class="text-base font-bold text-slate-800">{{ watchPlatformLabel }} 店鋪 {{ watchShopId }}</div>
+            </div>
+          </div>
+          <span
+            class="px-2.5 py-1 rounded-full text-xs font-semibold"
+            :class="{
+              'bg-amber-100 text-amber-700': watchStage === 'QUEUED',
+              'bg-sky-100 text-sky-700': watchStage === 'CRAWLING',
+              'bg-emerald-100 text-emerald-700': watchStage === 'COMPARING',
+              'bg-red-100 text-red-700': watchStage === 'ERROR'
+            }"
+          >
+            {{ watchStageLabel }}
+          </span>
+        </div>
+
+        <!-- 進度條 -->
+        <div v-if="watchStage !== 'ERROR'" class="space-y-1.5">
+          <div class="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+            <div
+              class="h-full transition-all duration-500 rounded-full"
+              :class="watchStage === 'QUEUED' ? 'bg-amber-400' : (watchStage === 'CRAWLING' ? 'bg-sky-500' : 'bg-emerald-500')"
+              :style="{ width: watchProgressPercent + '%' }"
+            ></div>
+          </div>
+          <div class="flex justify-between text-xs text-slate-500">
+            <span>{{ watchStatusMessage }}</span>
+            <span>已等待 {{ watchElapsedText }}</span>
+          </div>
+        </div>
+
+        <!-- 錯誤訊息 -->
+        <div v-else class="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 whitespace-pre-line">
+          {{ watchErrorMsg }}
+        </div>
+
+        <!-- 若超過 90 秒仍在 QUEUED（尚未被 Runner 接單）顯示提示 -->
+        <div v-if="watchStage === 'QUEUED' && watchElapsedSec >= 90" class="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800 space-y-1">
+          <div class="font-bold">⚠️ 任務仍在排隊中，尚未開始執行</div>
+          <div>若超過 3 分鐘仍未開始抓取，可能是前方排隊較多，或背景主機（Runner）暫時離線中。</div>
+        </div>
+
+        <!-- 即時排隊清單 -->
+        <div class="bg-slate-50 rounded-xl p-3.5 border border-slate-200/80 space-y-2">
+          <div class="text-xs font-bold text-slate-700 flex items-center justify-between">
+            <span>📋 目前前方排隊狀況</span>
+            <span class="text-slate-400 font-normal">最後更新 {{ watchLastPollTime || '--:--:--' }}</span>
+          </div>
+          <div v-if="watchQueueTasks.length === 0" class="text-xs text-emerald-700 font-medium">
+            🟢 目前前方無人排隊，系統已安排優先處理！
+          </div>
+          <div v-else class="space-y-1.5">
+            <div v-for="(qt, idx) in watchQueueTasks" :key="idx" class="flex items-center justify-between text-xs bg-white px-2.5 py-1.5 rounded-lg border border-slate-200/70">
+              <span class="font-medium text-slate-700">{{ idx + 1 }}. {{ qt.platLabel }} ({{ qt.shop_id }})</span>
+              <span class="text-slate-500">{{ qt.cntText }}</span>
+            </div>
+            <div class="text-[11px] text-slate-500 pt-1">
+              ⏱️ 預估需等待約 {{ watchEstMin }} ~ {{ watchEstMin + 1 }} 分鐘（完成後此畫面將自動顯示完整報告）
+            </div>
+          </div>
+        </div>
+
+        <!-- 操作區 -->
+        <div class="flex items-center justify-between gap-2 pt-1">
+          <span class="text-[11px] text-slate-400">
+            {{ watchPollStopped ? '已暫停自動更新以節省電力' : '畫面會自動更新，完成後將直接展開報告' }}
+          </span>
+          <button
+            @click="manualRefreshWatch"
+            class="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 active:scale-95 transition shrink-0"
+          >
+            🔄 立即檢查
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- 報告主體內容 (比對診斷視角) -->
     <main v-else-if="report && mainView === 'compare'" class="p-4 space-y-4">
       <!-- 統計數據卡片 (4個圖卡一行顯示) -->
@@ -661,6 +747,19 @@
         const weeklyOfflineHouses = ref([]);
         const lastWeeklyOfflineHouses = ref([]);
 
+        // 即時進度追蹤狀態
+        const watchingMode = ref(false);
+        const watchStage = ref('QUEUED'); // QUEUED | CRAWLING | COMPARING | ERROR
+        const watchItemCount = ref(0);
+        const watchErrorMsg = ref('');
+        const watchQueueTasks = ref([]);
+        const watchEstMin = ref(1);
+        const watchElapsedSec = ref(0);
+        const watchLastPollTime = ref('');
+        const watchPollStopped = ref(false);
+        let watchTimer = null;
+        let watchElapsedTimer = null;
+
         function formatYcCover(raw) {
           if (!raw) return 'https://via.placeholder.com/128x92?text=無照片';
           let url = raw.replace('{0}', '240').replace('{1}', '180');
@@ -828,11 +927,44 @@
           loadInventoryTrends();
         }
 
-        // 從 URL 取得 report_id 或 shop_id，以及可選的 API 來源
+        // 從 URL 取得 report_id 或 shop_id，以及即時追蹤參數
         const urlParams = new URLSearchParams(window.location.search);
         const reportId = urlParams.get('report_id');
         const shopId = urlParams.get('shop_id') || '12017';
+        const watchUser = urlParams.get('watch_user') || '';
+        const watchPlatform = urlParams.get('platform') || '591';
+        const watchSince = urlParams.get('since') || '';
         const customToken = urlParams.get('token');
+
+        const watchShopId = computed(() => shopId);
+        const watchPlatformLabel = computed(() => watchPlatform === '5168' ? '5168' : (watchPlatform === 'rakuya' ? '樂屋網' : '591'));
+        const watchStageLabel = computed(() => {
+          if (watchStage.value === 'CRAWLING') return '抓取外網中';
+          if (watchStage.value === 'COMPARING') return '比對庫存中';
+          if (watchStage.value === 'ERROR') return '執行異常';
+          return '排隊等待中';
+        });
+        const watchProgressPercent = computed(() => {
+          if (watchStage.value === 'COMPARING') return 78;
+          if (watchStage.value === 'CRAWLING') return 45;
+          return 18;
+        });
+        const watchStatusMessage = computed(() => {
+          if (watchStage.value === 'COMPARING') {
+            return `已抓取 ${watchItemCount.value} 件，正在與永慶分店庫存比對...`;
+          }
+          if (watchStage.value === 'CRAWLING') {
+            return '背景主機已接單，正在抓取店鋪物件清單...';
+          }
+          return '等待背景主機接單中...';
+        });
+        const watchElapsedText = computed(() => {
+          const s = watchElapsedSec.value;
+          if (s < 60) return `${s} 秒`;
+          const m = Math.floor(s / 60);
+          const r = s % 60;
+          return `${m} 分 ${r} 秒`;
+        });
 
         // Turso 連線資訊
         const DEFAULT_TURSO_TOKEN = 'eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhIjoicnciLCJpYXQiOjE3OTUxNzk0MTcsImlkIjoiMDFhMWY5MDctNmQwMS03MjdkLWJkNWQtZjJmZTI3ZTE0OWExIiwia2lkIjoiUGtZTm9rMU9pRGFlVW1GNXZsVDJKbmJaTUtDSmZlZGZLZFFncFI0RlFMdyIsInJpZCI6ImQwMDA1ZmMyLTk0MTMtNDc5Yy1hZTY3LWFhNDliMGJhZDRjNCJ9.aexx6RjPmK42KGAGQP2zihQZv53w9wjkPtNdB-MMb7gA51JHJDhDEavmfeE3NSUnhD9QEYWukpod2oqeg1c2Dw';
@@ -943,6 +1075,151 @@
           } finally {
             loading.value = false;
           }
+        }
+
+        function stopWatchTimers() {
+          if (watchTimer) {
+            clearTimeout(watchTimer);
+            watchTimer = null;
+          }
+          if (watchElapsedTimer) {
+            clearInterval(watchElapsedTimer);
+            watchElapsedTimer = null;
+          }
+        }
+
+        async function loadCompletedReportRow(rptRow) {
+          report.value = rptRow;
+          const itemSql = "SELECT * FROM compare_items WHERE report_id = ? ORDER BY status, id;";
+          items.value = await queryTurso(itemSql, [report.value.report_id]);
+          try {
+            const ycData = await queryTurso("SELECT COUNT(*) as cnt, MAX(updated_at) as latest_sync FROM yungching_houses;");
+            if (ycData && ycData.length > 0) {
+              liveYcCount.value = ycData[0].cnt;
+              liveYcSyncTime.value = ycData[0].latest_sync;
+            }
+          } catch (err) {
+            console.warn("無法取得最新分店庫存資訊:", err);
+          }
+          watchingMode.value = false;
+          loading.value = false;
+          stopWatchTimers();
+          if (navigator.vibrate) {
+            try { navigator.vibrate([150, 80, 150]); } catch (_) {}
+          }
+        }
+
+        async function pollWatchOnce() {
+          try {
+            watchLastPollTime.value = new Date().toLocaleTimeString('zh-TW', { hour12: false });
+
+            // 1. 先查是否已經產出本次任務的新報告
+            let rptSql = "SELECT * FROM compare_reports WHERE shop_id = ? AND platform = ? ";
+            const rptArgs = [shopId, watchPlatform];
+            if (watchSince) {
+              rptSql += "AND created_at >= ? ";
+              rptArgs.push(watchSince);
+            }
+            rptSql += "ORDER BY created_at DESC LIMIT 1;";
+            const rptRows = await queryTurso(rptSql, rptArgs);
+            if (rptRows.length > 0) {
+              await loadCompletedReportRow(rptRows[0]);
+              return true;
+            }
+
+            // 2. 查自己的任務鎖定與階段狀態
+            const lockRows = await queryTurso(
+              "SELECT is_running, COALESCE(item_count, 0) as item_count, COALESCE(last_status, '') as last_status, locked_at FROM user_query_locks WHERE user_id = ? LIMIT 1;",
+              [watchUser]
+            );
+            if (lockRows.length > 0) {
+              const lk = lockRows[0];
+              watchItemCount.value = parseInt(lk.item_count) || 0;
+              const st = lk.last_status || '';
+              if (st.indexOf('ERROR:') === 0) {
+                watchStage.value = 'ERROR';
+                watchErrorMsg.value = st.substring(6);
+                watchPollStopped.value = true;
+                stopWatchTimers();
+                return true;
+              }
+              if (st === 'COMPARING') watchStage.value = 'COMPARING';
+              else if (st === 'CRAWLING') watchStage.value = 'CRAWLING';
+              else watchStage.value = 'QUEUED';
+            }
+
+            // 3. 查目前前方排隊任務 (10 分鐘內有效)
+            const qSql = `
+              SELECT q.user_id, q.platform, q.shop_id, q.locked_at, COALESCE(q.item_count, 0) as item_count,
+                (SELECT r.total_591_count FROM compare_reports r WHERE r.shop_id = q.shop_id AND r.platform = q.platform ORDER BY r.created_at DESC LIMIT 1) as hist_count
+              FROM user_query_locks q
+              WHERE q.is_running = 1 AND q.user_id != ?
+              ORDER BY q.locked_at ASC;
+            `;
+            const qRows = await queryTurso(qSql, [watchUser]);
+            const nowMs = Date.now();
+            let totalEst = 0;
+            const active = [];
+            qRows.forEach(r => {
+              if (!r.locked_at) return;
+              const tMs = new Date(r.locked_at.replace(' ', 'T') + '+08:00').getTime();
+              if ((nowMs - tMs) / 1000 <= 600) {
+                const cnt = parseInt(r.item_count) > 0 ? parseInt(r.item_count) : (parseInt(r.hist_count) || 0);
+                totalEst += (cnt > 0 ? cnt : 50);
+                active.push({
+                  ...r,
+                  platLabel: r.platform === '5168' ? '5168' : (r.platform === 'rakuya' ? '樂屋網' : '591'),
+                  cntText: cnt > 0 ? `約 ${cnt} 件` : '首次估算中'
+                });
+              }
+            });
+            watchQueueTasks.value = active;
+            watchEstMin.value = Math.max(1, Math.ceil(totalEst / 90));
+          } catch (err) {
+            console.warn("pollWatchOnce failed:", err);
+          }
+          return false;
+        }
+
+        function scheduleNextWatchPoll() {
+          if (watchTimer) clearTimeout(watchTimer);
+          if (watchPollStopped.value || !watchingMode.value || document.hidden) return;
+          if (watchElapsedSec.value >= 480) {
+            watchPollStopped.value = true;
+            return;
+          }
+          const delayMs = watchElapsedSec.value < 120 ? 4000 : 8000;
+          watchTimer = setTimeout(async () => {
+            const done = await pollWatchOnce();
+            if (!done) scheduleNextWatchPoll();
+          }, delayMs);
+        }
+
+        async function startWatchMode() {
+          loading.value = false;
+          watchingMode.value = true;
+          watchPollStopped.value = false;
+          if (watchSince) {
+            const startMs = new Date(watchSince.replace(' ', 'T') + '+08:00').getTime();
+            if (!isNaN(startMs)) {
+              watchElapsedSec.value = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
+            }
+          }
+          if (watchElapsedTimer) clearInterval(watchElapsedTimer);
+          watchElapsedTimer = setInterval(() => {
+            if (!document.hidden && watchingMode.value && watchStage.value !== 'ERROR') {
+              watchElapsedSec.value += 1;
+            }
+          }, 1000);
+
+          const done = await pollWatchOnce();
+          if (!done) scheduleNextWatchPoll();
+        }
+
+        async function manualRefreshWatch() {
+          watchPollStopped.value = false;
+          const done = await pollWatchOnce();
+          if (!done) scheduleNextWatchPoll();
         }
 
         // 動態計算各狀態筆數，確保手動回報上/下架時 100% 即時同步響應
@@ -1339,11 +1616,36 @@
 
         onMounted(() => {
           document.title = '多平台與分店庫存比對儀表板';
-          loadReport();
+          document.addEventListener('visibilitychange', async () => {
+            if (!document.hidden && watchingMode.value && !watchPollStopped.value) {
+              const done = await pollWatchOnce();
+              if (!done) scheduleNextWatchPoll();
+            }
+          });
+          if (watchUser && shopId && !reportId) {
+            startWatchMode();
+          } else {
+            loadReport();
+          }
         });
 
         return {
           loading,
+          watchingMode,
+          watchStage,
+          watchShopId,
+          watchPlatformLabel,
+          watchStageLabel,
+          watchProgressPercent,
+          watchStatusMessage,
+          watchElapsedSec,
+          watchElapsedText,
+          watchErrorMsg,
+          watchQueueTasks,
+          watchEstMin,
+          watchLastPollTime,
+          watchPollStopped,
+          manualRefreshWatch,
           submitting,
           error,
           report,

@@ -22,7 +22,7 @@ function doGet(e) {
   try {
     const action = e.parameter.action;
     if (action === "ping") {
-      return ContentService.createTextOutput(JSON.stringify({ status: "ok", version: "2026-11-27-query-status-v2" })).setMimeType(ContentService.MimeType.JSON);
+      return ContentService.createTextOutput(JSON.stringify({ status: "ok", version: "2026-11-29-liff-live-watch-v3" })).setMimeType(ContentService.MimeType.JSON);
     }
     const scriptProps = PropertiesService.getScriptProperties();
 
@@ -200,7 +200,7 @@ function doPost(e) {
           const userName = getLineUserName(lineToken, userId);
           saveOrUpdateUserShop(tursoUrl, tursoToken, userId, platform, shopUrl, true, userName);
           // 2. 鎖定並觸發 GitHub Actions
-          acquireUserQueryLock(tursoUrl, tursoToken, userId, platform, shopId);
+          const lockSince = acquireUserQueryLock(tursoUrl, tursoToken, userId, platform, shopId);
           const ghaOk = triggerGitHubActions(githubRepo, githubToken, shopId, shopUrl, userId, platform);
           if (!ghaOk) releaseUserQueryLock(tursoUrl, tursoToken, userId);
           // 3. 取得排隊狀態與最新按鈕並回覆
@@ -215,10 +215,10 @@ function doPost(e) {
             `📍 店鋪代號: ${shopId}\n` +
             `📈 個人累計查詢: 第 ${count} 次\n` +
             (queueMsg ? `\n${queueMsg}\n\n` : `\n`) +
-            `⏳ 比對作業處理中，請稍候約 30 秒，再點擊下方【🔍 查詢是否完成】按鈕查看進度與結果！`,
+            `⏳ 點擊下方【📊 即時查看進度與結果】可自動更新排隊與比對進度，完成後直接顯示報告！`,
             null,
             null,
-            [getLatestReportBtn()],
+            getTrackingButtons(liffUrl, userId, platform, shopId, lockSince),
             buildPromoExtraMessages(getTotalShopCount(latestShops), liffUrl)
           );
           continue;
@@ -234,10 +234,10 @@ function doPost(e) {
               `⏳ 目前查詢中 請稍後\n\n` +
               `系統正為您處理【${platName}】店鋪比對。\n` +
               (queueMsg ? `${queueMsg}\n\n` : `\n`) +
-              `為確保資料正確性，一次僅能查詢一個平台，請稍候並點擊下方【🔍 查詢是否完成】按鈕。`,
+              `為確保資料正確性，一次僅能查詢一個平台，可點擊下方即時查看進度。`,
               null,
               null,
-              [getLatestReportBtn()]
+              getTrackingButtons(liffUrl, userId, userLock.platform, userLock.shop_id, userLock.locked_at)
             );
             continue;
           }
@@ -245,7 +245,7 @@ function doPost(e) {
           // 僅單次比對，不更動預設店鋪，但無差別累加使用者平台查詢次數
           const userName = getLineUserName(lineToken, userId);
           incrementShopCount(tursoUrl, tursoToken, userId, platform, userName);
-          acquireUserQueryLock(tursoUrl, tursoToken, userId, platform, shopId);
+          const lockSince = acquireUserQueryLock(tursoUrl, tursoToken, userId, platform, shopId);
           const ghaOk = triggerGitHubActions(githubRepo, githubToken, shopId, shopUrl, userId, platform);
           if (!ghaOk) releaseUserQueryLock(tursoUrl, tursoToken, userId);
           const userShops = getUserSavedShops(tursoUrl, tursoToken, userId);
@@ -259,10 +259,10 @@ function doPost(e) {
             `📍 ${platform} 店鋪代號: ${shopId}\n` +
             `📈 個人累計查詢: 第 ${count} 次\n` +
             (queueMsg ? `\n${queueMsg}\n\n` : `\n`) +
-            `⏳ 比對作業處理中，請稍候約 30 秒，再點擊下方【🔍 查詢是否完成】按鈕查看進度與結果！`,
+            `⏳ 點擊下方【📊 即時查看進度與結果】可自動更新排隊與比對進度，完成後直接顯示報告！`,
             null,
             null,
-            [getLatestReportBtn()],
+            getTrackingButtons(liffUrl, userId, platform, shopId, lockSince),
             buildPromoExtraMessages(getTotalShopCount(userShops), liffUrl)
           );
           continue;
@@ -331,10 +331,10 @@ function doPost(e) {
               `⏳ 目前查詢中 請稍後\n\n` +
               `系統正為您處理【${platName} (${userLock.shop_id})】店鋪比對。\n` +
               (queueMsg ? `${queueMsg}\n\n` : `\n`) +
-              `請稍候約 30 秒，點擊下方【🔍 查詢是否完成】查看最新進度！`,
+              `點擊下方【📊 即時查看進度與結果】可即時追蹤進度，完成後將自動顯示報告！`,
               null,
               null,
-              [getLatestReportBtn()]
+              getTrackingButtons(liffUrl, userId, userLock.platform, userLock.shop_id, userLock.locked_at)
             );
             continue;
           }
@@ -349,8 +349,8 @@ function doPost(e) {
             continue;
           }
 
-          // 檢查 1 分鐘快取 (依平台與店鋪隔離)
-          const cachedReport = checkRecentCacheFromTurso(tursoUrl, tursoToken, shopId, reqPlatform, 60);
+          // 檢查 5 分鐘內快取 (跨使用者共享，依平台與店鋪隔離)
+          const cachedReport = checkRecentCacheFromTurso(tursoUrl, tursoToken, shopId, reqPlatform, 300);
           if (cachedReport) {
             const targetLiff = liffUrl ? `${liffUrl}?report_id=${cachedReport.report_id}` : "";
             const summaryText = formatCompareSummaryText(
@@ -377,7 +377,7 @@ function doPost(e) {
           }
 
           // 鎖定並觸發 GitHub Actions
-          acquireUserQueryLock(tursoUrl, tursoToken, userId, reqPlatform, shopId);
+          const lockSince = acquireUserQueryLock(tursoUrl, tursoToken, userId, reqPlatform, shopId);
           const ghaSuccess = triggerGitHubActions(githubRepo, githubToken, shopId, targetUrl, userId, reqPlatform);
           if (ghaSuccess) {
             const queueMsg = getQueueStatusMessage(tursoUrl, tursoToken, userId);
@@ -387,10 +387,10 @@ function doPost(e) {
               `📍 店鋪代號: ${shopId}\n` +
               `📈 個人累計查詢: 第 ${newCnt} 次\n` +
               (queueMsg ? `\n${queueMsg}\n\n` : `\n`) +
-              `⏳ 比對作業處理中，請稍候約 30 秒，再點擊下方【🔍 查詢是否完成】按鈕查看進度與結果！`,
+              `⏳ 點擊下方【📊 即時查看進度與結果】可自動更新排隊與比對進度，完成後直接顯示報告！`,
               null,
               null,
-              [getLatestReportBtn()],
+              getTrackingButtons(liffUrl, userId, reqPlatform, shopId, lockSince),
               buildPromoExtraMessages(getTotalShopCount(userShops), liffUrl)
             );
           } else {
@@ -436,10 +436,10 @@ function doPost(e) {
               `⏳ 目前查詢中 請稍後\n\n` +
               `系統正為您處理【${platName} (${userLock.shop_id})】店鋪比對。\n` +
               (queueMsg ? `${queueMsg}\n\n` : `\n`) +
-              `請稍候約 30 秒，點擊下方【🔍 查詢是否完成】查看最新進度！`,
+              `點擊下方【📊 即時查看進度與結果】可即時追蹤進度，完成後將自動顯示報告！`,
               null,
               null,
-              [getLatestReportBtn()]
+              getTrackingButtons(liffUrl, userId, userLock.platform, userLock.shop_id, userLock.locked_at)
             );
             continue;
           }
@@ -517,8 +517,8 @@ function doPost(e) {
             continue;
           }
 
-          // 檢查 1 分鐘內快取 (依平台與店鋪隔離)
-          const cachedReport = checkRecentCacheFromTurso(tursoUrl, tursoToken, shopId, platform, 60);
+          // 檢查 5 分鐘內快取 (跨使用者共享，依平台與店鋪隔離)
+          const cachedReport = checkRecentCacheFromTurso(tursoUrl, tursoToken, shopId, platform, 300);
           if (cachedReport) {
             const targetLiff = liffUrl ? `${liffUrl}?report_id=${cachedReport.report_id}` : "";
             const summaryText = formatCompareSummaryText(
@@ -545,7 +545,7 @@ function doPost(e) {
           }
 
           // 鎖定並觸發 GitHub Actions
-          acquireUserQueryLock(tursoUrl, tursoToken, userId, platform, shopId);
+          const lockSince = acquireUserQueryLock(tursoUrl, tursoToken, userId, platform, shopId);
           const ghaSuccess = triggerGitHubActions(githubRepo, githubToken, shopId, userMsg, userId, platform);
           if (ghaSuccess) {
             const memoryTip = isFirstTime ? `💡 系統已自動為您記憶此店鋪，未來可直接點選下方按鈕一鍵查詢！\n\n` : "";
@@ -557,10 +557,10 @@ function doPost(e) {
               `📈 個人累計查詢: 第 ${currentCount} 次\n` +
               memoryTip +
               (queueMsg ? `${queueMsg}\n\n` : ``) +
-              `⏳ 比對作業處理中，請稍候約 30 秒，再點擊下方【🔍 查詢是否完成】按鈕查看進度與結果！`,
+              `⏳ 點擊下方【📊 即時查看進度與結果】可自動更新排隊與比對進度，完成後直接顯示報告！`,
               null,
               null,
-              [getLatestReportBtn()],
+              getTrackingButtons(liffUrl, userId, platform, shopId, lockSince),
               buildPromoExtraMessages(getTotalShopCount(userShops), liffUrl)
             );
           } else {
@@ -1238,7 +1238,7 @@ function buildInteractiveMessage(text, userShops, liffUrl, customButtons) {
 function formatCompareSummaryText(platform, shopId, currentCount, total, matched, notFound, priceDiff, specDiff, isCache, userName) {
   const platDisplay = platform === "5168" ? "5168 房仲店鋪" : (platform === "rakuya" ? "樂屋網 VIP 店鋪" : "591 店鋪");
   const abnormal = (parseInt(notFound) || 0) + (parseInt(priceDiff) || 0) + (parseInt(specDiff) || 0);
-  const cacheNote = isCache ? "（距前次比對未滿 1 分鐘，回傳最新快取紀錄）\n\n" : "";
+  const cacheNote = isCache ? "（距前次比對未滿 5 分鐘，直接回傳最新快取紀錄）\n\n" : "";
 
   let abnormalDetail = "";
   let statusNote = "";
@@ -1406,7 +1406,8 @@ function checkUserQueryLock(tursoUrl, tursoToken, userId) {
       return {
         is_locked: true,
         platform: lockObj.platform || "",
-        shop_id: lockObj.shop_id || ""
+        shop_id: lockObj.shop_id || "",
+        locked_at: lockObj.locked_at || ""
       };
     }
   } catch (err) {
@@ -1426,6 +1427,39 @@ function getLatestReportBtn() {
       displayText: "查詢是否完成"
     }
   };
+}
+
+/**
+ * 建立「即時查看進度與結果」LIFF 追蹤按鈕 (零推播額度，自動輪詢直到報告產出)
+ */
+function buildLiveWatchBtn(liffUrl, userId, platform, shopId, sinceStr) {
+  if (!liffUrl) return null;
+  const sep = liffUrl.indexOf("?") !== -1 ? "&" : "?";
+  const targetUri = `${liffUrl}${sep}watch_user=${encodeURIComponent(userId || "")}&platform=${encodeURIComponent(platform || "591")}&shop_id=${encodeURIComponent(shopId || "")}&since=${encodeURIComponent(sinceStr || "")}`;
+  return {
+    style: "primary",
+    color: "#06c755",
+    action: {
+      type: "uri",
+      label: "📊 即時查看進度與結果",
+      uri: targetUri
+    }
+  };
+}
+
+/**
+ * 取得任務追蹤按鈕組 (主按鈕：LIFF 即時進度頁；次按鈕：聊天室查詢備用)
+ */
+function getTrackingButtons(liffUrl, userId, platform, shopId, sinceStr) {
+  const watchBtn = buildLiveWatchBtn(liffUrl, userId, platform, shopId, sinceStr);
+  if (!watchBtn) return [getLatestReportBtn()];
+  return [
+    watchBtn,
+    {
+      style: "secondary",
+      action: getLatestReportBtn().action
+    }
+  ];
 }
 
 /**
@@ -1531,24 +1565,67 @@ function handleGetLatestReport(tursoUrl, tursoToken, lineToken, replyToken, user
         lCols.forEach((col, idx) => { lObj[col] = lResult.rows[0][idx].value; });
 
         const isRunning = parseInt(lObj.is_running) === 1;
-        let notExpired = false;
+        let diffSec = 0;
         if (isRunning && lObj.locked_at) {
           const lockedTime = new Date(lObj.locked_at.replace(" ", "T") + "+08:00").getTime();
-          notExpired = ((new Date().getTime() - lockedTime) / 1000) <= 180;
+          diffSec = (new Date().getTime() - lockedTime) / 1000;
         }
 
-        if (isRunning && notExpired) {
+        if (isRunning) {
           const platName = lObj.platform === "5168" ? "5168" : (lObj.platform === "rakuya" ? "樂屋網" : "591");
-          const queueMsg = getQueueStatusMessage(tursoUrl, tursoToken, userId);
-          replyLineMessage(lineToken, replyToken,
-            `⏳ 您的【${platName} (${lObj.shop_id})】比對作業仍在處理中！\n\n` +
-            (queueMsg ? `${queueMsg}\n\n` : "") +
-            `請稍候再點擊下方【🔍 查詢是否完成】按鈕查看最新進度：`,
-            null,
-            null,
-            [getLatestReportBtn()]
-          );
-          return;
+          // 檢查本次鎖定後是否其實已經產出該 shop_id 報告 (避免誤回更早的舊報告)
+          let hasNewReport = false;
+          if (lObj.locked_at && lObj.shop_id) {
+            const chkRes = UrlFetchApp.fetch(pipelineUrl, {
+              method: "post",
+              headers: { "Authorization": "Bearer " + tursoToken, "Content-Type": "application/json" },
+              payload: JSON.stringify({
+                requests: [
+                  {
+                    type: "execute",
+                    stmt: {
+                      sql: "SELECT report_id FROM compare_reports WHERE shop_id = ? AND platform = ? AND created_at >= ? ORDER BY created_at DESC LIMIT 1;",
+                      args: [
+                        { type: "text", value: String(lObj.shop_id) },
+                        { type: "text", value: String(lObj.platform || "591") },
+                        { type: "text", value: String(lObj.locked_at) }
+                      ]
+                    }
+                  },
+                  { type: "close" }
+                ]
+              }),
+              muteHttpExceptions: true
+            });
+            if (chkRes.getResponseCode() === 200) {
+              const chkData = JSON.parse(chkRes.getContentText());
+              const chkRows = chkData.results[0]?.response?.result?.rows;
+              hasNewReport = !!(chkRows && chkRows.length > 0);
+            }
+          }
+
+          if (!hasNewReport) {
+            if (diffSec <= 600) {
+              const queueMsg = getQueueStatusMessage(tursoUrl, tursoToken, userId);
+              replyLineMessage(lineToken, replyToken,
+                `⏳ 您的【${platName} (${lObj.shop_id})】比對作業仍在排隊／處理中！\n\n` +
+                (queueMsg ? `${queueMsg}\n\n` : "") +
+                `點擊下方【📊 即時查看進度與結果】可自動更新直到完成！`,
+                null,
+                null,
+                getTrackingButtons(liffUrl, userId, lObj.platform, lObj.shop_id, lObj.locked_at)
+              );
+              return;
+            } else {
+              // 超過 10 分鐘仍無新報告：釋放逾時鎖並明確告知，不可回傳舊店鋪報告
+              releaseUserQueryLock(tursoUrl, tursoToken, userId);
+              replyLineMessage(lineToken, replyToken,
+                `⚠️ 您稍早查詢的【${platName} (${lObj.shop_id})】已超過 10 分鐘尚未完成（可能背景主機離線或排隊塞車中）。\n\n已為您解除鎖定，請確認伺服器狀態後重新貼上網址查詢。`,
+                userShops
+              );
+              return;
+            }
+          }
         }
 
         if (lObj.last_status && lObj.last_status.indexOf("ERROR:") === 0) {
@@ -1635,10 +1712,10 @@ function handleGetLatestReport(tursoUrl, tursoToken, lineToken, replyToken, user
  * 取得使用者比對任務鎖定 (標記 is_running = 1，並重置件數與狀態)
  */
 function acquireUserQueryLock(tursoUrl, tursoToken, userId, platform, shopId) {
-  if (!tursoUrl || !tursoToken || !userId) return;
+  const nowStr = Utilities.formatDate(new Date(), "GMT+8", "yyyy-MM-dd HH:mm:ss");
+  if (!tursoUrl || !tursoToken || !userId) return nowStr;
   try {
     const pipelineUrl = tursoUrl.replace("libsql://", "https://").replace(/\/$/, "") + "/v2/pipeline";
-    const nowStr = Utilities.formatDate(new Date(), "GMT+8", "yyyy-MM-dd HH:mm:ss");
     const sql = `
       INSERT INTO user_query_locks (user_id, is_running, platform, shop_id, locked_at, item_count, last_status)
       VALUES (?, 1, ?, ?, ?, 0, '')
@@ -1676,6 +1753,7 @@ function acquireUserQueryLock(tursoUrl, tursoToken, userId, platform, shopId) {
   } catch (err) {
     console.warn("acquireUserQueryLock failed: " + err);
   }
+  return nowStr;
 }
 
 /**

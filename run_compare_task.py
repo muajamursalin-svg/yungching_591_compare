@@ -244,8 +244,20 @@ def update_user_query_item_count(db_client: TursoClient, user_id: str, item_coun
         return
     try:
         db_client.execute(
-            "UPDATE user_query_locks SET item_count = ? WHERE user_id = ?;",
+            "UPDATE user_query_locks SET item_count = ?, last_status = 'COMPARING' WHERE user_id = ?;",
             [int(item_count), user_id]
+        )
+    except Exception:
+        pass
+
+def update_user_query_status(db_client: TursoClient, user_id: str, status_str: str):
+    """更新當前執行中任務的階段狀態 (例如 CRAWLING / COMPARING)"""
+    if not db_client or not user_id:
+        return
+    try:
+        db_client.execute(
+            "UPDATE user_query_locks SET last_status = ? WHERE user_id = ?;",
+            [status_str[:500], user_id]
         )
     except Exception:
         pass
@@ -329,7 +341,7 @@ def main():
         lock_msg = sync_lock.get("message") or "目前刷新分店庫存中 請五分鐘後再查詢"
         print(f"[Notice] 系統正在刷新永慶分店庫存中，暫停比對任務: {lock_msg}")
         send_line_push_notification(user_id, f"⚠️ {lock_msg}", db_client=db)
-        release_user_query_lock(db, user_id)
+        release_user_query_lock(db, user_id, last_status=f"ERROR:⚠️ {lock_msg}")
         return
 
     # 1. 根據平台萃取店鋪 ID / 帳號
@@ -380,6 +392,7 @@ def main():
         return
 
     # 3. 爬取最新庫存並轉換為標準格式
+    update_user_query_status(db, user_id, "CRAWLING")
     if platform == "5168":
         shop_id, full_shop_url, std_houses = crawler_5168.crawl_and_get_standard_houses(shop_input)
     elif platform == "rakuya":
