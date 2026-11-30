@@ -133,12 +133,19 @@
             <span>📋 目前前方排隊狀況</span>
             <span class="text-slate-400 font-normal">最後更新 {{ watchLastPollTime || '--:--:--' }}</span>
           </div>
-          <div v-if="watchQueueTasks.length === 0" class="text-xs text-emerald-700 font-medium">
+          <div v-if="ghQueueInfo !== null" class="flex flex-wrap gap-2 text-[11px]">
+            <span class="px-2 py-0.5 rounded-md bg-sky-100 text-sky-800 font-medium">⚙️ 主機執行中：{{ ghQueueInfo.inProgress }} 筆</span>
+            <span class="px-2 py-0.5 rounded-md font-medium" :class="ghQueueInfo.queued > 3 ? 'bg-amber-100 text-amber-800' : 'bg-slate-200 text-slate-700'">⏳ 雲端佇列排隊：{{ ghQueueInfo.queued }} 筆</span>
+          </div>
+          <div v-if="watchQueueTasks.length === 0 && (!ghQueueInfo || ghQueueInfo.queued === 0)" class="text-xs text-emerald-700 font-medium">
             🟢 目前前方無人排隊，系統已安排優先處理！
+          </div>
+          <div v-else-if="watchQueueTasks.length === 0 && ghQueueInfo && ghQueueInfo.queued > 0" class="text-xs text-amber-700 font-medium">
+            ⏳ 前方尚有 {{ ghQueueInfo.queued }} 筆排程或較早任務正在依序消化中，完成後將自動接續您的任務。
           </div>
           <div v-else class="space-y-1.5">
             <div v-for="(qt, idx) in watchQueueTasks" :key="idx" class="flex items-center justify-between text-xs bg-white px-2.5 py-1.5 rounded-lg border border-slate-200/70">
-              <span class="font-medium text-slate-700">{{ idx + 1 }}. {{ qt.platLabel }} ({{ qt.shop_id }})</span>
+              <span class="font-medium text-slate-700">{{ idx + 1 }}. {{ qt.platLabel }} ({{ qt.shop_id }}) <span class="text-[10px] text-slate-400 font-normal">{{ qt.waitText }}</span></span>
               <span class="text-slate-500">{{ qt.cntText }}</span>
             </div>
             <div class="text-[11px] text-slate-500 pt-1">
@@ -757,6 +764,8 @@
         const watchElapsedSec = ref(0);
         const watchLastPollTime = ref('');
         const watchPollStopped = ref(false);
+        const ghQueueInfo = ref(null);
+        let lastGhFetchMs = 0;
         let watchTimer = null;
         let watchElapsedTimer = null;
 
@@ -1148,9 +1157,9 @@
               else watchStage.value = 'QUEUED';
             }
 
-            // 3. 查目前前方排隊任務 (10 分鐘內有效)
+            // 3. 查目前前方排隊任務 (放寬至 2 小時內有效，避免壅塞時遺漏排隊中的任務)
             const qSql = `
-              SELECT q.user_id, q.platform, q.shop_id, q.locked_at, COALESCE(q.item_count, 0) as item_count,
+              SELECT q.user_id, q.platform, q.shop_id, q.locked_at, COALESCE(q.item_count, 0) as item_count, COALESCE(q.last_status, '') as last_status,
                 (SELECT r.total_591_count FROM compare_reports r WHERE r.shop_id = q.shop_id AND r.platform = q.platform ORDER BY r.created_at DESC LIMIT 1) as hist_count
               FROM user_query_locks q
               WHERE q.is_running = 1 AND q.user_id != ?
@@ -1163,18 +1172,44 @@
             qRows.forEach(r => {
               if (!r.locked_at) return;
               const tMs = new Date(r.locked_at.replace(' ', 'T') + '+08:00').getTime();
-              if ((nowMs - tMs) / 1000 <= 600) {
+              const waitSec = Math.max(0, Math.floor((nowMs - tMs) / 1000));
+              if (waitSec <= 7200) {
                 const cnt = parseInt(r.item_count) > 0 ? parseInt(r.item_count) : (parseInt(r.hist_count) || 0);
                 totalEst += (cnt > 0 ? cnt : 50);
+                const waitMin = Math.floor(waitSec / 60);
+                const stageHint = r.last_status === 'CRAWLING' ? '抓取中' : (r.last_status === 'COMPARING' ? '比對中' : `排隊 ${waitMin}分`);
                 active.push({
                   ...r,
                   platLabel: r.platform === '5168' ? '5168' : (r.platform === 'rakuya' ? '樂屋網' : '591'),
+                  waitText: `(${stageHint})`,
                   cntText: cnt > 0 ? `約 ${cnt} 件` : '首次估算中'
                 });
               }
             });
             watchQueueTasks.value = active;
-            watchEstMin.value = Math.max(1, Math.ceil(totalEst / 90));
+
+            // 4. 動態向 GitHub Actions 查詢真實雲端排隊總數 (每 15 秒更新一次)
+            if (nowMs - lastGhFetchMs >= 15000) {
+              lastGhFetchMs = nowMs;
+              try {
+                const [qRes, rRes] = await Promise.all([
+                  fetch('https://api.github.com/repos/muajamursalin-svg/yungching_591_compare/actions/runs?status=queued&per_page=1'),
+                  fetch('https://api.github.com/repos/muajamursalin-svg/yungching_591_compare/actions/runs?status=in_progress&per_page=1')
+                ]);
+                if (qRes.ok && rRes.ok) {
+                  const [qData, rData] = await Promise.all([qRes.json(), rRes.json()]);
+                  ghQueueInfo.value = {
+                    queued: qData.total_count || 0,
+                    inProgress: rData.total_count || 0
+                  };
+                }
+              } catch (_) {}
+            }
+
+            const ghExtra = (ghQueueInfo.value && ghQueueInfo.value.queued > active.length)
+              ? (ghQueueInfo.value.queued - active.length) * 50
+              : 0;
+            watchEstMin.value = Math.max(1, Math.ceil((totalEst + ghExtra) / 90));
           } catch (err) {
             console.warn("pollWatchOnce failed:", err);
           }
@@ -1645,6 +1680,7 @@
           watchEstMin,
           watchLastPollTime,
           watchPollStopped,
+          ghQueueInfo,
           manualRefreshWatch,
           submitting,
           error,

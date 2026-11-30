@@ -1486,8 +1486,8 @@ function getQueueStatusMessage(tursoUrl, tursoToken, currentUserId) {
       cols.forEach((col, idx) => { obj[col] = r[idx].value; });
       if (obj.locked_at) {
         const lockedTime = new Date(obj.locked_at.replace(" ", "T") + "+08:00").getTime();
-        // 僅計算 3 分鐘 (180秒) 內的有效進行中任務
-        if ((now - lockedTime) / 1000 <= 180) {
+        // 計算 1 小時 (3600秒) 內的進行中／排隊任務，避免壅塞時遺漏
+        if ((now - lockedTime) / 1000 <= 3600) {
           activeTasks.push(obj);
         }
       }
