@@ -118,10 +118,19 @@ class YungchingBranchSyncer:
                     cover TEXT,
                     offline_at TEXT NOT NULL,
                     relisted_at TEXT,
+                    relisted_case_sid INTEGER,
+                    relist_type TEXT,
                     created_at TEXT NOT NULL
                 );
                 """
             )
+            # 自動補齊舊表缺少的新欄位
+            cols_info = self.db.execute("PRAGMA table_info(house_offline_logs);")
+            existing_cols = {c.get("name") for c in cols_info}
+            if "relisted_case_sid" not in existing_cols:
+                self.db.execute("ALTER TABLE house_offline_logs ADD COLUMN relisted_case_sid INTEGER;")
+            if "relist_type" not in existing_cols:
+                self.db.execute("ALTER TABLE house_offline_logs ADD COLUMN relist_type TEXT;")
             self.db.execute("CREATE INDEX IF NOT EXISTS idx_offline_case_sid ON house_offline_logs (case_sid);")
             self.db.execute("CREATE INDEX IF NOT EXISTS idx_offline_at ON house_offline_logs (offline_at);")
         except Exception as e:
@@ -368,21 +377,29 @@ class YungchingBranchSyncer:
 
         relist_log_sql = """
             UPDATE house_offline_logs 
-            SET relisted_at = ?, relisted_price = ?
+            SET relisted_at = ?, relisted_price = ?, relisted_case_sid = ?, relist_type = ?
             WHERE case_sid = ? AND relisted_at IS NULL;
+        """
+
+        relist_log_by_id_sql = """
+            UPDATE house_offline_logs 
+            SET relisted_at = ?, relisted_price = ?, relisted_case_sid = ?, relist_type = 'NEW_SID'
+            WHERE id = ? AND relisted_at IS NULL;
         """
 
         offline_log_sql = """
             INSERT INTO house_offline_logs (
                 case_sid, branch_id, branch_name, case_name, county, district, address,
                 community_name, price, relisted_price, reg_area, from_floor, to_floor, up_floor,
-                cover, offline_at, relisted_at, created_at
+                cover, offline_at, relisted_at, relisted_case_sid, relist_type, created_at
             )
-            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, NULL, ?
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
             WHERE NOT EXISTS (
                 SELECT 1 FROM house_offline_logs WHERE case_sid = ? AND relisted_at IS NULL
             );
         """
+
+        newly_inserted_cases = []
 
         for h in items:
             case_sid = int(h.get("caseSId"))
@@ -432,6 +449,20 @@ class YungchingBranchSyncer:
                     room_val, living_val, bath_val, parking_val, age_val, feature_val, cover_val,
                     exclusive_val, discount_val, tag_val, now_str, now_str
                 ]))
+                newly_inserted_cases.append({
+                    "case_sid": case_sid,
+                    "branch_id": branch_id,
+                    "case_name": case_name_val,
+                    "county": county,
+                    "district": district,
+                    "address": raw_addr,
+                    "community_name": comm_name_val,
+                    "price": price_val,
+                    "reg_area": reg_area_val,
+                    "from_floor": from_floor_val,
+                    "to_floor": to_floor_val,
+                    "up_floor": up_floor_val,
+                })
             else:
                 existing = db_map[case_sid]
 
@@ -490,9 +521,9 @@ class YungchingBranchSyncer:
                         now_str, case_sid
                     ]))
 
-                    # 若原為下架狀態，現重新在售 -> 標記下架日誌為重新上架
+                    # 若原為下架狀態，現重新在售 -> 標記下架日誌為重新上架 (原案號復活)
                     if (existing.get("status") or "") == "OFFLINE":
-                        relisted_log_stmts.append((relist_log_sql, [now_str, price_val, case_sid]))
+                        relisted_log_stmts.append((relist_log_sql, [now_str, price_val, case_sid, "SAME_SID", case_sid]))
 
                     # 若開價有變動 -> 記錄至價格歷史日誌表
                     if old_price > 0 and cur_price > 0 and abs(old_price - cur_price) >= 0.01:
@@ -510,6 +541,7 @@ class YungchingBranchSyncer:
 
         # 5. 判定本次下架名單 (DB 有且為 ONLINE，但本次爬取未出現 -> 啟動二階段官網終極核實)
         to_deactivate_stmts = []
+        newly_offlined_items = []
         deactivate_sql = "UPDATE yungching_houses SET status = 'OFFLINE', offline_at = ? WHERE case_sid = ?;"
         for sid, ex in db_map.items():
             if sid not in incoming_sids:
@@ -521,16 +553,114 @@ class YungchingBranchSyncer:
                     if is_really_offline:
                         print(f"    ❌ 確認已成交結案/下架: {sid}")
                         to_deactivate_stmts.append((deactivate_sql, [now_str, sid]))
-                        offline_log_stmts.append((offline_log_sql, [
-                            sid, branch_id, branch_name, ex.get("case_name") or "",
-                            ex.get("county") or "", ex.get("district") or "", ex.get("address") or "",
-                            ex.get("community_name") or "", ex.get("price") or 0.0,
-                            ex.get("reg_area") or 0.0, ex.get("from_floor"), ex.get("to_floor"), ex.get("up_floor"),
-                            ex.get("cover") or "", now_str, now_str,
-                            sid
-                        ]))
+                        newly_offlined_items.append({
+                            "case_sid": sid,
+                            "branch_id": branch_id,
+                            "branch_name": branch_name,
+                            "case_name": (ex.get("case_name") or "").strip(),
+                            "county": (ex.get("county") or "").strip(),
+                            "district": (ex.get("district") or "").strip(),
+                            "address": normalize_taiwan_address((ex.get("address") or "").strip()),
+                            "community_name": (ex.get("community_name") or "").strip(),
+                            "price": ex.get("price") or 0.0,
+                            "reg_area": ex.get("reg_area") or 0.0,
+                            "from_floor": ex.get("from_floor"),
+                            "to_floor": ex.get("to_floor"),
+                            "up_floor": ex.get("up_floor"),
+                            "cover": ex.get("cover") or "",
+                            "relisted_at": None,
+                            "relisted_price": None,
+                            "relisted_case_sid": None,
+                            "relist_type": None,
+                        })
                     else:
                         print(f"    🟢 官網查核仍正常在售 (分頁飄移假警報，維持 ONLINE): {sid}")
+
+        # 5.5 跨案號「換案號重新上架」比對 (針對新上架物件比對本次下架與歷史未重新上架紀錄)
+        def _is_same_relisted_property(new_item, off_item) -> bool:
+            t1 = (new_item.get("case_name") or "").strip()
+            t2 = (off_item.get("case_name") or "").strip()
+            if not t1 or t1 != t2:
+                return False
+
+            same_branch = (new_item.get("branch_id") or "") == (off_item.get("branch_id") or "")
+            c1 = (new_item.get("county") or "").replace("臺", "台").strip()
+            c2 = (off_item.get("county") or "").replace("臺", "台").strip()
+            d1 = (new_item.get("district") or "").strip()
+            d2 = (off_item.get("district") or "").strip()
+            if not same_branch and not (c1 and c2 and c1 == c2 and d1 == d2):
+                return False
+
+            a1 = normalize_taiwan_address((new_item.get("address") or "").strip()).replace("臺", "台")
+            a2 = normalize_taiwan_address((off_item.get("address") or "").strip()).replace("臺", "台")
+            cm1 = (new_item.get("community_name") or "").strip()
+            cm2 = (off_item.get("community_name") or "").strip()
+            loc_match = bool((a1 and a2 and a1 == a2) or (cm1 and cm2 and cm1 == cm2))
+            if not loc_match:
+                return False
+
+            if (
+                int(new_item.get("from_floor") or 0) != int(off_item.get("from_floor") or 0)
+                or int(new_item.get("to_floor") or 0) != int(off_item.get("to_floor") or 0)
+                or int(new_item.get("up_floor") or 0) != int(off_item.get("up_floor") or 0)
+            ):
+                return False
+
+            area1 = float(new_item.get("reg_area") or 0.0)
+            area2 = float(off_item.get("reg_area") or 0.0)
+            if abs(area1 - area2) > 0.1:
+                return False
+            return True
+
+        if newly_inserted_cases:
+            # 先比對本次同步剛下架的物件 (同分店同秒換案號重上)
+            for nc in newly_inserted_cases:
+                matched_in_batch = False
+                for off_it in newly_offlined_items:
+                    if off_it["relisted_at"] is None and _is_same_relisted_property(nc, off_it):
+                        off_it["relisted_at"] = now_str
+                        off_it["relisted_price"] = nc["price"]
+                        off_it["relisted_case_sid"] = nc["case_sid"]
+                        off_it["relist_type"] = "NEW_SID"
+                        matched_in_batch = True
+                        print(f"  🔄 [換案重上] 舊案 {off_it['case_sid']} ➔ 新案 {nc['case_sid']} ({nc['case_name'][:18]})")
+                        break
+                if matched_in_batch:
+                    continue
+
+            # 再比對資料庫中尚未重新上架的歷史下架紀錄
+            try:
+                pending_off_rows = self.db.execute(
+                    "SELECT * FROM house_offline_logs WHERE relisted_at IS NULL;"
+                )
+            except Exception as e:
+                print(f"[Warn] 查詢待比對下架日誌失敗: {e}")
+                pending_off_rows = []
+
+            matched_log_ids = set()
+            for nc in newly_inserted_cases:
+                for off_row in pending_off_rows:
+                    oid = off_row.get("id")
+                    if oid in matched_log_ids:
+                        continue
+                    if _is_same_relisted_property(nc, off_row):
+                        matched_log_ids.add(oid)
+                        relisted_log_stmts.append((
+                            relist_log_by_id_sql,
+                            [now_str, nc["price"], nc["case_sid"], oid]
+                        ))
+                        print(f"  🔄 [換案重上] 舊案 {off_row.get('case_sid')} ➔ 新案 {nc['case_sid']} ({nc['case_name'][:18]})")
+                        break
+
+        for off_it in newly_offlined_items:
+            offline_log_stmts.append((offline_log_sql, [
+                off_it["case_sid"], off_it["branch_id"], off_it["branch_name"], off_it["case_name"],
+                off_it["county"], off_it["district"], off_it["address"],
+                off_it["community_name"], off_it["price"], off_it["relisted_price"],
+                off_it["reg_area"], off_it["from_floor"], off_it["to_floor"], off_it["up_floor"],
+                off_it["cover"], now_str, off_it["relisted_at"], off_it["relisted_case_sid"], off_it["relist_type"], now_str,
+                off_it["case_sid"]
+            ]))
 
         # 6. 批次提交變更至 Turso (分段 batch 寫入)
         all_batch = to_insert_stmts + to_update_stmts + to_deactivate_stmts + price_log_stmts + relisted_log_stmts + offline_log_stmts

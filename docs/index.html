@@ -540,13 +540,27 @@
                 <span class="text-[10px] text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
                   {{ house.branch_name || '永慶分店' }}
                 </span>
-                <!-- 重新上架 / 已下架標籤 -->
-                <span 
-                  v-if="house.relisted_at"
-                  class="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded flex items-center gap-0.5"
+                <!-- 重新上架 / 換案重上 / 已下架標籤 -->
+                <a 
+                  v-if="house.relisted_at && (house.relist_type === 'NEW_SID' || (house.relisted_case_sid && Number(house.relisted_case_sid) !== Number(house.case_sid)))"
+                  :href="'https://buy.yungching.com.tw/house/' + (house.relisted_case_sid || house.case_sid)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="點擊查看永慶最新上架頁面"
+                  class="text-[10px] font-bold text-cyan-700 bg-cyan-50 border border-cyan-200 hover:bg-cyan-100 px-1.5 py-0.5 rounded flex items-center gap-0.5 transition cursor-pointer"
                 >
-                  <span>🟢</span> 已重新上架
-                </span>
+                  <span>🔄</span> 換案重上 <span class="text-[9px] opacity-75">↗</span>
+                </a>
+                <a 
+                  v-else-if="house.relisted_at"
+                  :href="'https://buy.yungching.com.tw/house/' + (house.relisted_case_sid || house.case_sid)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="點擊查看永慶最新上架頁面"
+                  class="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 px-1.5 py-0.5 rounded flex items-center gap-0.5 transition cursor-pointer"
+                >
+                  <span>🟢</span> 已重新上架 <span class="text-[9px] opacity-75">↗</span>
+                </a>
                 <span 
                   v-else
                   class="text-[10px] font-bold text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded"
@@ -580,7 +594,9 @@
               </div>
               <div class="text-[10px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-2">
                 <span>🕒 下架時間: {{ house.offline_at || '本週' }}</span>
-                <span v-if="house.relisted_at" class="text-emerald-600 font-medium">➔ 重新上架: {{ house.relisted_at }}</span>
+                <span v-if="house.relisted_at" class="text-emerald-600 font-medium">
+                  ➔ 重新上架: {{ house.relisted_at }}<span v-if="house.relisted_case_sid && Number(house.relisted_case_sid) !== Number(house.case_sid)" class="text-cyan-700 ml-1">(新案號: {{ house.relisted_case_sid }})</span>
+                </span>
               </div>
             </div>
           </div>
@@ -632,13 +648,27 @@
                 <span class="text-[10px] text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
                   {{ house.branch_name || '永慶分店' }}
                 </span>
-                <!-- 重新上架 / 已下架標籤 -->
-                <span 
-                  v-if="house.relisted_at"
-                  class="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded flex items-center gap-0.5"
+                <!-- 重新上架 / 換案重上 / 已下架標籤 -->
+                <a 
+                  v-if="house.relisted_at && (house.relist_type === 'NEW_SID' || (house.relisted_case_sid && Number(house.relisted_case_sid) !== Number(house.case_sid)))"
+                  :href="'https://buy.yungching.com.tw/house/' + (house.relisted_case_sid || house.case_sid)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="點擊查看永慶最新上架頁面"
+                  class="text-[10px] font-bold text-cyan-700 bg-cyan-50 border border-cyan-200 hover:bg-cyan-100 px-1.5 py-0.5 rounded flex items-center gap-0.5 transition cursor-pointer"
                 >
-                  <span>🟢</span> 已重新上架
-                </span>
+                  <span>🔄</span> 換案重上 <span class="text-[9px] opacity-75">↗</span>
+                </a>
+                <a 
+                  v-else-if="house.relisted_at"
+                  :href="'https://buy.yungching.com.tw/house/' + (house.relisted_case_sid || house.case_sid)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="點擊查看永慶最新上架頁面"
+                  class="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 px-1.5 py-0.5 rounded flex items-center gap-0.5 transition cursor-pointer"
+                >
+                  <span>🟢</span> 已重新上架 <span class="text-[9px] opacity-75">↗</span>
+                </a>
                 <span 
                   v-else
                   class="text-[10px] font-bold text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded"
@@ -672,7 +702,9 @@
               </div>
               <div class="text-[10px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-2">
                 <span>🕒 下架時間: {{ house.offline_at || '上週' }}</span>
-                <span v-if="house.relisted_at" class="text-emerald-600 font-medium">➔ 重新上架: {{ house.relisted_at }}</span>
+                <span v-if="house.relisted_at" class="text-emerald-600 font-medium">
+                  ➔ 重新上架: {{ house.relisted_at }}<span v-if="house.relisted_case_sid && Number(house.relisted_case_sid) !== Number(house.case_sid)" class="text-cyan-700 ml-1">(新案號: {{ house.relisted_case_sid }})</span>
+                </span>
               </div>
             </div>
           </div>

@@ -34,6 +34,28 @@ def clean_text(s: str) -> str:
     s = re.sub(r'[\s\-_\/|~#🌸❤️⭐️✨【】\(\)（）\.\,，、]', '', s)
     return s.strip()
 
+def _parse_layout_tuple(layout_str: str, fallback_room: Any = 0) -> Tuple[int, Optional[int], Optional[int]]:
+    """將格局字串（如 '2房2廳1衛'）解析為 (房, 廳, 衛)，無廳衛資訊時回傳 None"""
+    s = str(layout_str or "").strip()
+    m = re.search(r"(\d+)\s*房\s*(\d+)\s*廳\s*(\d+)\s*衛", s)
+    if m:
+        return int(m.group(1)), int(m.group(2)), int(m.group(3))
+    r_m = re.search(r"(\d+)\s*房", s)
+    if r_m:
+        return int(r_m.group(1)), None, None
+    try:
+        r = int(float(fallback_room or 0))
+    except Exception:
+        r = 0
+    return r, None, None
+
+def _format_layout(r: int, l: Optional[int], b: Optional[int]) -> str:
+    if l is not None and b is not None:
+        return f"{r}房{l}廳{b}衛"
+    if r > 0:
+        return f"{r}房"
+    return ""
+
 def extract_section_name(text: str) -> str:
     """
     從地址或路名字串中萃取台灣土地段名 (例如: '青雲段', '丁台三段', '車籠埔段', '高鐵段')
@@ -575,9 +597,9 @@ class InventoryComparator:
         if not candidates:
             return check_internal_match("🔴 分店目前無此庫存物件\n• 疑似已成交下架，或未在 11 家加盟店刊登")
 
-        # 若有多筆符合硬性條件，以 特徵吻合度、總價接近度 與 坪數誤差 綜合評分排序
-        def score_cand(item):
-            diff_a, y, c_match = item
+        # 若有多筆符合硬性條件，先計算核心特徵分數，並依 坪數誤差最小 > 主建物誤差最小 > 價差最小 > 價格較低 排序
+        def core_score_cand(item):
+            _, y, c_match = item
             score = 50.0  # 通過硬性篩選的基本分
             if c_match:
                 score += 35.0
@@ -599,8 +621,13 @@ class InventoryComparator:
             to_f1 = int(h.get("to_floor") or f1 or 0)
             if f1 == f2 and to_f1 == effective_to_f2:
                 score += 15.0
+            return score
 
-            # 總價接近度評分加權 (零價差或極小價差優先比對)
+        def score_cand(item):
+            diff_a, y, _ = item
+            score = core_score_cand(item)
+
+            # 總價接近度評分加權 (用於信心度計算)
             p2 = float(y.get("price") or 0.0)
             diff_p = abs(p1 - p2)
             if diff_p < 0.1:
@@ -615,15 +642,27 @@ class InventoryComparator:
             score += max(0.0, 10.0 - diff_a * 5)
             return score
 
-        # 排序：基本總分最高 > 價差最小 > 價格較低者 (用戶需求：如果條件完全一樣 價格取其低做比較)
-        candidates.sort(
-            key=lambda item: (
-                score_cand(item),
-                -abs(p1 - float(item[1].get("price") or 0.0)),
-                -float(item[1].get("price") or 0.0)
-            ),
-            reverse=True
-        )
+        def sort_cand_key(item):
+            diff_a, y, _ = item
+            c_score = core_score_cand(item)
+            p2 = float(y.get("price") or 0.0)
+            diff_p = abs(p1 - p2)
+            ma2 = float(y.get("main_area") or 0.0)
+            diff_ma = round(abs(ma1 - ma2), 1) if (ma1 > 0 and ma2 > 0) else 999.0
+
+            # 分層保護：正常誤差內 (<= 1.5坪) 優先於車位漏算強特徵候選 (diff_p <= 1.0)，其餘墊後
+            tier = 2 if diff_a <= 1.5 else (1 if diff_p <= 1.0 else 0)
+            return (
+                c_score,
+                tier,
+                -round(diff_a, 1),
+                -diff_ma,
+                -round(diff_p, 1),
+                -p2,
+            )
+
+        # 排序：核心特徵 > 正常建坪誤差層級 > 建坪差最小 > 主建物差最小 > 價差最小 > 價格較低者
+        candidates.sort(key=sort_cand_key, reverse=True)
         best_diff_a, best_y, comm_match = candidates[0]
         confidence = min(100.0, score_cand((best_diff_a, best_y, comm_match)))
 
@@ -691,7 +730,10 @@ class InventoryComparator:
                 continue
             siblings.append(y)
 
-        siblings.sort(key=lambda item: float(item.get("price") or 0.0))
+        siblings.sort(key=lambda item: (
+            abs(a1 - float(item.get("reg_area") or 0.0)),
+            float(item.get("price") or 0.0)
+        ))
         sibling_note = ""
         if siblings:
             sibling_lines = ["\n💡 在庫另有同樓層/同社區多戶候選參考："]
@@ -705,8 +747,15 @@ class InventoryComparator:
                 sibling_lines.append(f"• 永慶案名：{s_name} (SID: {s_sid})｜開價 {s_p}萬｜{s_f_disp}｜{s_a}坪")
             sibling_note = "\n" + "\n".join(sibling_lines)
 
+        minor_diffs = []
+
         def make_return(st: str, rz: str):
-            final_reason = (rz + sibling_note) if sibling_note else rz
+            final_reason = rz
+            if minor_diffs and st != "NOT_FOUND":
+                header = "📋 微幅細節參考：" if st == "NORMAL" else "📋 其他條件差異參考（供人工確認是否為同戶）："
+                final_reason += f"\n\n{header}\n" + "\n".join([f"• {m}" for m in minor_diffs])
+            if sibling_note:
+                final_reason += sibling_note
             return best_y, st, final_reason, confidence
 
         # 總價判斷
@@ -716,10 +765,19 @@ class InventoryComparator:
             diff_label = f"永慶便宜 {abs(diff_price)}萬" if diff_price > 0 else f"{platform_name}便宜 {abs(diff_price)}萬"
             anomalies.append(f"總價不一致：{platform_name} 標 {p1}萬 vs 永慶標 {p2}萬 ({diff_label})")
 
-        # 建物坪數判斷 (若差異 > 1.5 坪，提示出入，可能為車位合併計算或登記出入)
+        # 建物坪數判斷 (若差異 > 1.5 坪，提示出入；0.2~1.5 坪則納入次要差異參考)
         has_area_diff = diff_area > 1.5
         if has_area_diff:
             anomalies.append(f"建物坪數出入：{platform_name} 標 {a1}坪 vs 永慶標 {a2}坪 (差異 {round(diff_area, 2)}坪，疑似車位合併計算或登打出入)")
+        elif diff_area >= 0.2:
+            minor_diffs.append(f"建坪微幅差異：{platform_name} 標 {a1}坪 vs 永慶標 {a2}坪 (相差 {diff_area}坪，在 1.5坪容許範圍內)")
+
+        # 主建物坪數差異 (次要參考，濾除 0.3 坪以下四捨五入誤差)
+        ma2 = float(best_y.get("main_area") or 0.0)
+        if ma1 > 0 and ma2 > 0:
+            diff_ma = round(abs(ma1 - ma2), 2)
+            if diff_ma >= 0.3:
+                minor_diffs.append(f"主建物差異：{platform_name} 標 {ma1}坪 vs 永慶標 {ma2}坪 (相差 {diff_ma}坪)")
 
         # 總樓高判斷
         has_allf_diff = False
@@ -727,11 +785,27 @@ class InventoryComparator:
             has_allf_diff = True
             anomalies.append(f"總樓高出入：{platform_name} 標 {allf1}樓高 vs 永慶標 {allf2}樓高")
 
-        # 屋齡判斷 (若差異大於 2.5 年，進行出入提示)
+        # 屋齡判斷 (若差異大於 2.5 年，進行出入提示；1.0~2.5 年則納入次要差異參考)
         has_age_diff = False
-        if age1 > 0 and age2 > 0 and abs(age1 - age2) > 2.5:
-            has_age_diff = True
-            anomalies.append(f"屋齡出入：{platform_name} 標 {age1}年 vs 永慶標 {age2}年 (疑似屋齡填寫有誤)")
+        if age1 > 0 and age2 > 0:
+            diff_age = round(abs(age1 - age2), 1)
+            if diff_age > 2.5:
+                has_age_diff = True
+                anomalies.append(f"屋齡出入：{platform_name} 標 {age1}年 vs 永慶標 {age2}年 (疑似屋齡填寫有誤)")
+            elif diff_age >= 1.0:
+                minor_diffs.append(f"屋齡微幅差異：{platform_name} 標 {age1}年 vs 永慶標 {age2}年 (相差 {diff_age}年)")
+
+        # 格局差異 (次要參考，容許部分平台僅有房數而無廳衛資訊)
+        r1, l1, b1 = _parse_layout_tuple(h.get("layout") or "", h.get("room"))
+        r2 = int(float(best_y.get("room") or 0))
+        l2 = int(float(best_y.get("living_room") or 0)) if best_y.get("living_room") is not None else None
+        b2 = int(float(best_y.get("bath_room") or 0)) if best_y.get("bath_room") is not None else None
+        if r1 > 0 and r2 > 0:
+            if l1 is not None and b1 is not None and l2 is not None and b2 is not None:
+                if (r1, l1, b1) != (r2, l2, b2):
+                    minor_diffs.append(f"格局差異：{platform_name} 標 {_format_layout(r1, l1, b1)} vs 永慶標 {_format_layout(r2, l2, b2)}")
+            elif r1 != r2:
+                minor_diffs.append(f"房數差異：{platform_name} 標 {r1}房 vs 永慶標 {r2}房")
 
         # 路名判斷 (統一 臺/台 與 段別數字正規化)
         has_street_diff = False
@@ -941,6 +1015,7 @@ class InventoryComparator:
                         "all_floor": int(r.get("all_floor") or 0),
                         "house_age": float(r.get("house_age") or 0.0),
                         "room": int(r.get("room") or 0),
+                        "layout": r.get("layout"),
                         "case_type": r.get("kind_name"),
                         "cover": r.get("cover")
                     })

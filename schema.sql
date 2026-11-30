@@ -71,6 +71,8 @@ CREATE TABLE IF NOT EXISTS house_offline_logs (
     cover TEXT,
     offline_at TEXT NOT NULL, -- 下架時間
     relisted_at TEXT,         -- 重新上架時間 (未上架為 NULL)
+    relisted_case_sid INTEGER,-- 重新上架時的新案號 (換案重上時記錄)
+    relist_type TEXT,         -- 重新上架類型 ('SAME_SID' / 'NEW_SID')
     created_at TEXT NOT NULL
 );
 

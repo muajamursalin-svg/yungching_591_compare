@@ -323,6 +323,7 @@ class T591ShopCrawler:
                 "all_floor": allfl,
                 "house_age": age_val,
                 "room": room,
+                "layout": h.get("layout") or "",
                 "case_type": case_type_val,
                 "cover": h.get("cover") or "",
                 "agent_name": h.get("linkman") or ""
