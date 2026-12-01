@@ -372,7 +372,7 @@ class HousePrice5168Crawler:
         """
 
         incoming_items = []
-        compare_cols = ["title", "price", "reg_area", "floor", "all_floor", "room", "county", "district", "street", "community_name", "cover", "url"]
+        compare_cols = ["title", "price", "reg_area", "floor", "all_floor", "room", "county", "district", "street", "community_name", "url"]
         for c in raw_cases:
             hid = str(c.get("sid"))
             comm = c.get("communityInfo") or {}

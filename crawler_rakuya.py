@@ -326,7 +326,7 @@ class RakuyaShopCrawler:
         """
 
         incoming_items = []
-        compare_cols = ["title", "price", "reg_area", "floor", "all_floor", "room", "county", "district", "street", "community_name", "cover", "url"]
+        compare_cols = ["title", "price", "reg_area", "floor", "all_floor", "room", "county", "district", "street", "community_name", "url"]
         for h in houses:
             params = [
                 h["house_id"],

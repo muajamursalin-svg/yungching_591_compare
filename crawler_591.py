@@ -197,7 +197,7 @@ class T591ShopCrawler:
             return
 
         incoming_items = []
-        compare_cols = ["title", "price", "reg_area", "floor", "all_floor", "room", "county", "district", "street", "community_name", "cover"]
+        compare_cols = ["title", "price", "reg_area", "floor", "all_floor", "room", "county", "district", "street", "community_name"]
         for h in houses:
             hid = str(h.get("id"))
             p_val = self.parse_price(h.get("price", ""))
