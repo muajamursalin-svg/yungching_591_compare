@@ -1151,6 +1151,7 @@
             if (!raw) return null;
             const parsed = JSON.parse(raw);
             if (!parsed || !parsed.report || !Array.isArray(parsed.items)) return null;
+            if (parseInt(parsed.report.total_591_count || 0, 10) > 0 && parsed.items.length === 0) return null;
             if (Date.now() - (parsed.cachedAt || 0) > WATCH_CACHE_TTL_MS) return null;
             return parsed;
           } catch (_) {
@@ -1161,6 +1162,7 @@
         function writeWatchCache(rptRow, itemRows) {
           try {
             if (!rptRow || !rptRow.report_id) return;
+            if (parseInt(rptRow.total_591_count || 0, 10) > 0 && (!itemRows || itemRows.length === 0)) return;
             localStorage.setItem(getWatchCacheKey(), JSON.stringify({
               report: rptRow,
               items: itemRows || [],
@@ -1270,8 +1272,11 @@
             ]);
 
             if (rptRows.length > 0) {
-              await loadCompletedReportRow(rptRows[0], itemRows);
-              return true;
+              const expectedTotal = parseInt(rptRows[0].total_591_count || 0, 10);
+              if (expectedTotal === 0 || (Array.isArray(itemRows) && itemRows.length >= expectedTotal)) {
+                await loadCompletedReportRow(rptRows[0], itemRows);
+                return true;
+              }
             }
 
             // 2. 更新自己的任務鎖定與階段狀態

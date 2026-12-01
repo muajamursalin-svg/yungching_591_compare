@@ -1149,7 +1149,7 @@ class InventoryComparator:
             else:
                 full_shop_url = f"https://www.591.com.tw/broker{shop_id}"
 
-        self.db.execute(
+        report_stmt = (
             """
             INSERT INTO compare_reports (
                 report_id, shop_id, shop_url, user_id, total_591_count, matched_count,
@@ -1164,7 +1164,7 @@ class InventoryComparator:
             ]
         )
 
-        # 5. 批次儲存明細表 (含 t591_address)
+        # 5. 批次儲存明細表 (將主報告與第一批明細合併為單次原子 batch，避免前端在寫入空窗期讀到 0 筆明細)
         insert_item_sql = """
             INSERT INTO compare_items (
                 report_id, shop_id, t591_id, t591_title, t591_price, t591_area, t591_floor,
@@ -1174,8 +1174,12 @@ class InventoryComparator:
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         batch_items = [(insert_item_sql, list(item)) for item in report_items]
+        first_chunk_size = 49
+        first_batch = [report_stmt] + batch_items[:first_chunk_size]
+        self.db.batch(first_batch)
+
         chunk_size = 50
-        for i in range(0, len(batch_items), chunk_size):
+        for i in range(first_chunk_size, len(batch_items), chunk_size):
             self.db.batch(batch_items[i:i+chunk_size])
 
         abnormal_total = price_diff_count + not_found_count + spec_diff_count
