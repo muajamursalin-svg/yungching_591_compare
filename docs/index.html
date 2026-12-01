@@ -1091,25 +1091,26 @@
               return;
             }
 
-            // 直接透過 Turso 讀取
-            let rptSql = "SELECT * FROM compare_reports ";
-            let rptArgs = [];
+            // 直接透過 Turso 單次批次讀取（主報告 + 明細合併為 1 輪 HTTP 請求）
+            let batchQueries;
             if (reportId) {
-              rptSql += "WHERE report_id = ? LIMIT 1;";
-              rptArgs.push(reportId);
+              batchQueries = [
+                { sql: "SELECT * FROM compare_reports WHERE report_id = ? LIMIT 1;", args: [reportId] },
+                { sql: "SELECT * FROM compare_items WHERE report_id = ? ORDER BY status, id;", args: [reportId] }
+              ];
             } else {
-              rptSql += "WHERE shop_id = ? ORDER BY created_at DESC LIMIT 1;";
-              rptArgs.push(shopId);
+              batchQueries = [
+                { sql: "SELECT * FROM compare_reports WHERE shop_id = ? ORDER BY created_at DESC LIMIT 1;", args: [shopId] },
+                { sql: "SELECT * FROM compare_items WHERE report_id = (SELECT report_id FROM compare_reports WHERE shop_id = ? ORDER BY created_at DESC LIMIT 1) ORDER BY status, id;", args: [shopId] }
+              ];
             }
 
-            const rptRows = await queryTurso(rptSql, rptArgs);
+            const [rptRows, itemRows] = await queryTursoBatch(batchQueries);
             if (rptRows.length === 0) {
               throw new Error("查無比對報告，請先執行爬蟲與比對程式。");
             }
             report.value = rptRows[0];
-
-            const itemSql = "SELECT * FROM compare_items WHERE report_id = ? ORDER BY status, id;";
-            items.value = await queryTurso(itemSql, [report.value.report_id]);
+            items.value = itemRows || [];
 
             // 先顯示報告內的庫存快照，再於背景非同步更新最新永慶分店庫存統計（不阻塞畫面顯示）
             if (report.value.yc_inventory_count !== null && report.value.yc_inventory_count !== undefined) {
@@ -1181,43 +1182,48 @@
             });
         }
 
-        async function refreshReportSilently(cachedReportId) {
+        function buildWatchReportSubqueries() {
+          let whereClause = "WHERE shop_id = ? AND platform = ? ";
+          const rptArgs = [shopId, watchPlatform];
+          if (watchSince) {
+            whereClause += "AND created_at >= ? ";
+            rptArgs.push(watchSince);
+          }
+          const rptSql = `SELECT * FROM compare_reports ${whereClause}ORDER BY created_at DESC LIMIT 1;`;
+          const itemSql = `SELECT * FROM compare_items WHERE report_id = (SELECT report_id FROM compare_reports ${whereClause}ORDER BY created_at DESC LIMIT 1) ORDER BY status, id;`;
+          return { rptSql, itemSql, rptArgs };
+        }
+
+        async function refreshReportSilently() {
           try {
-            let rptSql = "SELECT * FROM compare_reports WHERE shop_id = ? AND platform = ? ";
-            const rptArgs = [shopId, watchPlatform];
-            if (watchSince) {
-              rptSql += "AND created_at >= ? ";
-              rptArgs.push(watchSince);
-            }
-            rptSql += "ORDER BY created_at DESC LIMIT 1;";
-            const [rptRows] = await queryTursoBatch([{ sql: rptSql, args: rptArgs }]);
+            const { rptSql, itemSql, rptArgs } = buildWatchReportSubqueries();
+            const [rptRows, itemRows] = await queryTursoBatch([
+              { sql: rptSql, args: rptArgs },
+              { sql: itemSql, args: rptArgs }
+            ]);
             if (!rptRows || rptRows.length === 0) return;
 
             const latestRpt = rptRows[0];
-            const targetId = latestRpt.report_id || cachedReportId;
-            const itemRows = await queryTurso(
-              "SELECT * FROM compare_items WHERE report_id = ? ORDER BY status, id;",
-              [targetId]
-            );
             report.value = latestRpt;
-            items.value = itemRows;
+            items.value = itemRows || [];
             if (latestRpt.yc_inventory_count !== null && latestRpt.yc_inventory_count !== undefined) {
               liveYcCount.value = latestRpt.yc_inventory_count;
             }
             if (latestRpt.yc_synced_at) {
               liveYcSyncTime.value = latestRpt.yc_synced_at;
             }
-            writeWatchCache(latestRpt, itemRows);
+            writeWatchCache(latestRpt, items.value);
             refreshLiveYcStatsAsync();
           } catch (err) {
             console.warn("背景靜默更新報告失敗:", err);
           }
         }
 
-        async function loadCompletedReportRow(rptRow) {
+        async function loadCompletedReportRow(rptRow, preloadedItems = null) {
           report.value = rptRow;
-          const itemSql = "SELECT * FROM compare_items WHERE report_id = ? ORDER BY status, id;";
-          const itemRows = await queryTurso(itemSql, [report.value.report_id]);
+          const itemRows = Array.isArray(preloadedItems)
+            ? preloadedItems
+            : await queryTurso("SELECT * FROM compare_items WHERE report_id = ? ORDER BY status, id;", [report.value.report_id]);
           items.value = itemRows;
 
           if (rptRow.yc_inventory_count !== null && rptRow.yc_inventory_count !== undefined) {
@@ -1241,15 +1247,8 @@
           try {
             watchLastPollTime.value = new Date().toLocaleTimeString('zh-TW', { hour12: false });
 
-            // 1. 透過單次 Turso Pipeline 批次查詢：報告是否已產出 + 自己鎖定狀態 + 前方排隊清單
-            let rptSql = "SELECT * FROM compare_reports WHERE shop_id = ? AND platform = ? ";
-            const rptArgs = [shopId, watchPlatform];
-            if (watchSince) {
-              rptSql += "AND created_at >= ? ";
-              rptArgs.push(watchSince);
-            }
-            rptSql += "ORDER BY created_at DESC LIMIT 1;";
-
+            // 1. 透過單次 Turso Pipeline 批次查詢：主報告 + 明細 + 自己鎖定狀態 + 前方排隊清單
+            const { rptSql, itemSql, rptArgs } = buildWatchReportSubqueries();
             const lockSql = "SELECT is_running, COALESCE(item_count, 0) as item_count, COALESCE(last_status, '') as last_status, locked_at FROM user_query_locks WHERE user_id = ? LIMIT 1;";
             const qSql = `
               SELECT q.user_id, q.platform, q.shop_id, q.locked_at, COALESCE(q.item_count, 0) as item_count, COALESCE(q.last_status, '') as last_status,
@@ -1259,14 +1258,15 @@
               ORDER BY q.locked_at ASC;
             `;
 
-            const [rptRows, lockRows, qRows] = await queryTursoBatch([
+            const [rptRows, itemRows, lockRows, qRows] = await queryTursoBatch([
               { sql: rptSql, args: rptArgs },
+              { sql: itemSql, args: rptArgs },
               { sql: lockSql, args: [watchUser] },
               { sql: qSql, args: [watchUser] }
             ]);
 
             if (rptRows.length > 0) {
-              await loadCompletedReportRow(rptRows[0]);
+              await loadCompletedReportRow(rptRows[0], itemRows);
               return true;
             }
 
