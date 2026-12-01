@@ -569,22 +569,8 @@ function doPost(e) {
           continue;
 
         } else {
-          // 3. 一般訊息或問候指引
-          const qr = buildQuickReply(userShops);
-          let extraTip = "";
-          if (userShops && (userShops.url_591 || userShops.url_5168 || userShops.url_rakuya)) {
-            extraTip = `\n\n✨ 點擊下方快捷按鈕，即可秒速執行常用店鋪庫存比對！`;
-          }
-
-          replyLineMessage(lineToken, replyToken, 
-            `👋 您好！我是房仲跨平台庫存比對助理。${extraTip}\n\n` +
-            `您也可以直接貼上店鋪網址進行比對：\n` +
-            `🏠 591 店鋪：\nhttps://www.591.com.tw/broker12017\n\n` +
-            `🏠 5168 房仲店鋪：\nhttps://realtor.houseprice.tw/agent/buy/0968682023/\n\n` +
-            `🏠 樂屋網 VIP 店鋪：\nhttps://vip.rakuya.com.tw/0937234338/\n\n` +
-            `系統將自動解析庫存，並依【縣市、區域、路名、總價、樓層、總樓高、屋齡】進行跨平台比對，標註「疑似已下架」或「價格調整」！`,
-            qr
-          );
+          // 3. 一般聊天訊息：靜音不自動回覆，避免干擾真人對話
+          continue;
         }
       }
     }
