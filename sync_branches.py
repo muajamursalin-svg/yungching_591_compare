@@ -138,17 +138,18 @@ class YungchingBranchSyncer:
 
         print(f"🔄 [Sync] 已記錄同步開始時間 @ {now_str} (維持無鎖狀態，允許即時查詢)")
 
-    def release_sync_lock(self):
-        """解除/更新分店同步完成記錄"""
+    def release_sync_lock(self, total_active_count: int = 0):
+        """解除/更新分店同步完成記錄（順便記錄總在庫筆數供前端輕量讀取）"""
         now_str = get_tw_now_str()
+        msg = f"分店庫存同步完成|{total_active_count}" if total_active_count > 0 else "分店庫存同步完成"
         try:
             self.db.execute(
                 """
                 UPDATE system_locks 
-                SET is_locked = 0, updated_at = ?, message = '分店庫存同步完成'
+                SET is_locked = 0, updated_at = ?, message = ?
                 WHERE lock_key = 'branch_sync';
                 """,
-                [now_str]
+                [now_str, msg]
             )
             print(f"✅ [Sync] 同步任務結束 @ {now_str}")
         except Exception as e:
@@ -689,8 +690,8 @@ class YungchingBranchSyncer:
         # 1. 記錄同步狀態 (增量無鎖)
         self.acquire_sync_lock()
 
+        total_active_count = 0
         try:
-            total_active_count = 0
             for b in enabled_branches:
                 count = self.sync_branch(b)
                 total_active_count += (count or 0)
@@ -699,7 +700,7 @@ class YungchingBranchSyncer:
 
         finally:
             # 2. 標記同步結束
-            self.release_sync_lock()
+            self.release_sync_lock(total_active_count)
 
         # 3. 自動觸發定期資料清理 (保留最近 3 天比對與快照紀錄)
         try:

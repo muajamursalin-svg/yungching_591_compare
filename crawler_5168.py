@@ -17,7 +17,7 @@ except ImportError:
     USE_CURL_CFFI = False
 from datetime import datetime, timezone, timedelta
 from typing import List, Dict, Any, Optional, Tuple
-from turso_client import TursoClient
+from turso_client import TursoClient, diff_sync_shop_snapshot
 from address_utils import normalize_road_name, normalize_taiwan_address
 
 TAIWAN_TZ = timezone(timedelta(hours=8))
@@ -137,6 +137,7 @@ class HousePrice5168Crawler:
             pass
 
         use_gas_proxy = False
+        self.last_crawl_complete = True
         while page <= total_pages:
             page_success = False
             data = {}
@@ -196,11 +197,17 @@ class HousePrice5168Crawler:
                             self.session = self._create_session(attempt)
                         time.sleep(1.5 * attempt)
 
-            if not page_success or (page >= total_pages) or (not data.get("caseInfo")):
+            if not page_success:
+                self.last_crawl_complete = False
+                break
+            if (page >= total_pages) or (not data.get("caseInfo")):
                 break
 
             page += 1
             time.sleep(0.3)
+
+        if total_items > 0 and len(all_raw_cases) < total_items * 0.8:
+            self.last_crawl_complete = False
 
         print(f"[OK] 5168 抓取完成！共收集 {len(all_raw_cases)} 筆原始在庫物件 (預期 {total_items} 筆)")
         
@@ -208,6 +215,7 @@ class HousePrice5168Crawler:
         if not all_raw_cases:
             print("[*] 5168 底層 API 未取得資料，自動啟動 Nuxt 3 SSR 雙渠道備援...")
             all_raw_cases = self.fetch_cases_from_ssr_nuxt(account, account_type)
+            self.last_crawl_complete = bool(all_raw_cases)
 
         return all_raw_cases
 
@@ -330,14 +338,12 @@ class HousePrice5168Crawler:
             [account, account_type, agent_name, shop_title, len(raw_cases), now_str]
         )
 
-        # 1.5 僅在有成功獲取到案件時清理既有快照，避免抓取網路中斷時誤刪備份
-        if raw_cases:
-            self.db.execute("DELETE FROM t5168_houses WHERE account = ?;", [account])
-        else:
-            print(f"[Warn] 5168 本次未抓取到物件，保留現有 Turso 快照不作刪除。")
+        # 1.5 僅在有成功獲取到案件時執行差分同步，避免抓取網路中斷時誤刪備份
+        if not raw_cases:
+            print(f"[Warn] 5168 本次未抓取到物件，保留現有快照不作刪除。")
             return
 
-        # 2. 批次更新物件快照
+        # 2. 差分更新物件快照 (有變動才寫入，精準刪除已下架物件)
         upsert_sql = """
             INSERT INTO t5168_houses (
                 house_id, account, title, price, reg_area, main_area,
@@ -365,7 +371,8 @@ class HousePrice5168Crawler:
                 updated_at=excluded.updated_at;
         """
 
-        batch_stmts = []
+        incoming_items = []
+        compare_cols = ["title", "price", "reg_area", "floor", "all_floor", "room", "county", "district", "street", "community_name", "cover", "url"]
         for c in raw_cases:
             hid = str(c.get("sid"))
             comm = c.get("communityInfo") or {}
@@ -380,35 +387,63 @@ class HousePrice5168Crawler:
                 fl = 99
 
             raw_age = float(c.get("buildAge") or 0.0) if c.get("buildAge") is not None else 0.0
+            title_val = c.get("caseName") or ""
+            price_val = float(c.get("totalPrice") or 0.0)
+            reg_area_val = float(c.get("buildPin") or 0.0)
+            county_val = c.get("city") or ""
+            district_val = c.get("district") or ""
+            street_val = normalize_road_name(c.get("road") or "")
+            comm_val = comm.get("communityName") or ""
+            cover_val = pic.get("coverUrl") or ""
+            url_val = c.get("caseUrl") or f"https://buy.houseprice.tw/house/{hid}/"
 
             params = [
                 hid,
                 account,
-                c.get("caseName") or "",
-                float(c.get("totalPrice") or 0.0),
-                float(c.get("buildPin") or 0.0),
+                title_val,
+                price_val,
+                reg_area_val,
                 float(c.get("mainPin") or 0.0) if c.get("mainPin") is not None else None,
                 int(fl),
                 int(allfl),
                 int(c.get("rm") or 0),
-                c.get("city") or "",
-                c.get("district") or "",
-                normalize_road_name(c.get("road") or ""),
-                comm.get("communityName") or "",
+                county_val,
+                district_val,
+                street_val,
+                comm_val,
                 c.get("purposeName") or "",
                 case_type,
                 raw_age,
-                pic.get("coverUrl") or "",
-                c.get("caseUrl") or f"https://buy.houseprice.tw/house/{hid}/",
+                cover_val,
+                url_val,
                 now_str
             ]
-            batch_stmts.append((upsert_sql, params))
-            if len(batch_stmts) >= 50:
-                self.db.batch(batch_stmts)
-                batch_stmts = []
+            cmp_dict = {
+                "title": title_val,
+                "price": price_val,
+                "reg_area": reg_area_val,
+                "floor": int(fl),
+                "all_floor": int(allfl),
+                "room": int(c.get("rm") or 0),
+                "county": county_val,
+                "district": district_val,
+                "street": street_val,
+                "community_name": comm_val,
+                "cover": cover_val,
+                "url": url_val,
+            }
+            incoming_items.append((hid, params, cmp_dict))
 
-        if batch_stmts:
-            self.db.batch(batch_stmts)
+        diff_sync_shop_snapshot(
+            db_client=self.db,
+            table_name="t5168_houses",
+            shop_col="account",
+            shop_val=account,
+            incoming_items=incoming_items,
+            upsert_sql=upsert_sql,
+            compare_cols=compare_cols,
+            allow_delete=getattr(self, "last_crawl_complete", True),
+        )
 
     @staticmethod
     def to_standard_houses(raw_cases: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

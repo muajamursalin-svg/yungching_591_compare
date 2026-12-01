@@ -1,0 +1,11 @@
+name = "yungching-d1-api"
+main = "src/index.js"
+compatibility_date = "2024-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "yungching-compare-db"
+database_id = "495092aa-16d9-4356-92c1-939b75a8f1fa"
+
+[observability]
+enabled = false

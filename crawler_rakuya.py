@@ -11,7 +11,7 @@ import json
 from curl_cffi import requests
 from datetime import datetime, timezone, timedelta
 from typing import List, Dict, Any, Optional, Tuple
-from turso_client import TursoClient
+from turso_client import TursoClient, diff_sync_shop_snapshot
 from address_utils import normalize_road_name
 
 TAIWAN_TZ = timezone(timedelta(hours=8))
@@ -256,6 +256,7 @@ class RakuyaShopCrawler:
         all_houses = self.parse_houses_from_html(html1, shop_id, seen_ehids)
         print(f"  第 1/{total_pages} 頁，累計 {len(all_houses)} 筆")
 
+        self.last_crawl_complete = True
         for p in range(2, total_pages + 1):
             time.sleep(0.3)
             try:
@@ -265,6 +266,7 @@ class RakuyaShopCrawler:
                 print(f"  第 {p}/{total_pages} 頁，累計 {len(all_houses)} 筆")
             except Exception as e:
                 print(f"[!] 抓取第 {p} 頁失敗: {e}")
+                self.last_crawl_complete = False
                 break
 
         print(f"[OK] 樂屋網店鋪 {shop_id} 抓取完成！共收集 {len(all_houses)} 筆在庫物件")
@@ -290,14 +292,12 @@ class RakuyaShopCrawler:
             [shop_id, meta.get("agent_name"), meta.get("shop_title"), meta.get("company_name"), len(houses), now_str]
         )
 
-        # 1.5 僅在有成功獲取到物件時清理既有快照，徹底避免異常時誤刪
-        if houses:
-            self.db.execute("DELETE FROM trakuya_houses WHERE shop_id = ?;", [shop_id])
-        else:
-            print(f"[Warn] 樂屋網 本次未抓取到物件，保留現有 Turso 快照不作刪除。")
+        # 1.5 僅在有成功獲取到物件時執行差分同步，徹底避免異常時誤刪
+        if not houses:
+            print(f"[Warn] 樂屋網 本次未抓取到物件，保留現有快照不作刪除。")
             return
 
-        # 2. 批量儲存物件快照
+        # 2. 差分儲存物件快照 (有變動才寫入，精準刪除已下架物件)
         upsert_sql = """
             INSERT INTO trakuya_houses (
                 house_id, shop_id, title, price, unit_price, reg_area,
@@ -325,7 +325,8 @@ class RakuyaShopCrawler:
                 updated_at=excluded.updated_at;
         """
 
-        batch_stmts = []
+        incoming_items = []
+        compare_cols = ["title", "price", "reg_area", "floor", "all_floor", "room", "county", "district", "street", "community_name", "cover", "url"]
         for h in houses:
             params = [
                 h["house_id"],
@@ -348,13 +349,32 @@ class RakuyaShopCrawler:
                 h["url"],
                 now_str
             ]
-            batch_stmts.append((upsert_sql, params))
-            if len(batch_stmts) >= 50:
-                self.db.batch(batch_stmts)
-                batch_stmts = []
+            cmp_dict = {
+                "title": h["title"],
+                "price": h["price"],
+                "reg_area": h["reg_area"],
+                "floor": h["floor"],
+                "all_floor": h["all_floor"],
+                "room": h["room"],
+                "county": h["county"],
+                "district": h["district"],
+                "street": h["street"],
+                "community_name": h.get("community_name") or "",
+                "cover": h.get("cover") or "",
+                "url": h["url"],
+            }
+            incoming_items.append((h["house_id"], params, cmp_dict))
 
-        if batch_stmts:
-            self.db.batch(batch_stmts)
+        diff_sync_shop_snapshot(
+            db_client=self.db,
+            table_name="trakuya_houses",
+            shop_col="shop_id",
+            shop_val=shop_id,
+            incoming_items=incoming_items,
+            upsert_sql=upsert_sql,
+            compare_cols=compare_cols,
+            allow_delete=getattr(self, "last_crawl_complete", True),
+        )
 
     def crawl_and_get_standard_houses(self, shop_input: str) -> Tuple[str, str, List[Dict[str, Any]]]:
         """

@@ -1007,9 +1007,9 @@
           return `${m} 分 ${r} 秒`;
         });
 
-        // Turso 連線資訊
-        const DEFAULT_TURSO_TOKEN = 'eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhIjoicnciLCJpYXQiOjE3OTUxNzk0MTcsImlkIjoiMDFhMWY5MDctNmQwMS03MjdkLWJkNWQtZjJmZTI3ZTE0OWExIiwia2lkIjoiUGtZTm9rMU9pRGFlVW1GNXZsVDJKbmJaTUtDSmZlZGZLZFFncFI0RlFMdyIsInJpZCI6ImQwMDA1ZmMyLTk0MTMtNDc5Yy1hZTY3LWFhNDliMGJhZDRjNCJ9.aexx6RjPmK42KGAGQP2zihQZv53w9wjkPtNdB-MMb7gA51JHJDhDEavmfeE3NSUnhD9QEYWukpod2oqeg1c2Dw';
-        const TURSO_URL = 'https://yungchingbranchstore-steven0612.aws-ap-northeast-1.turso.io/v2/pipeline';
+        // Cloudflare D1 Worker API 連線資訊 (公開唯讀+有限回報權限 Token)
+        const DEFAULT_TURSO_TOKEN = 'yc_pub_9b1cb97cb4375d605b3ae199872f92abbb36b51d';
+        const TURSO_URL = 'https://yungching-d1-api.agent-tools-cloudflare.workers.dev/v2/pipeline';
         const TURSO_TOKEN = customToken || window.TURSO_READONLY_TOKEN || DEFAULT_TURSO_TOKEN;
 
         function buildTursoStmt(sql, args = []) {
@@ -1170,11 +1170,15 @@
         }
 
         function refreshLiveYcStatsAsync() {
-          queryTurso("SELECT COUNT(*) as cnt, MAX(updated_at) as latest_sync FROM yungching_houses;")
-            .then(ycData => {
-              if (ycData && ycData.length > 0) {
-                liveYcCount.value = ycData[0].cnt;
-                liveYcSyncTime.value = ycData[0].latest_sync;
+          queryTurso("SELECT updated_at, message FROM system_locks WHERE lock_key = 'branch_sync' LIMIT 1;")
+            .then(rows => {
+              if (rows && rows.length > 0) {
+                if (rows[0].updated_at) liveYcSyncTime.value = rows[0].updated_at;
+                const msg = String(rows[0].message || '');
+                if (msg.indexOf('|') !== -1) {
+                  const parsedCnt = parseInt(msg.split('|')[1], 10);
+                  if (!isNaN(parsedCnt) && parsedCnt > 0) liveYcCount.value = parsedCnt;
+                }
               }
             })
             .catch(err => {

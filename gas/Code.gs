@@ -37,8 +37,8 @@ function doGet(e) {
 
     const reportId = e.parameter.report_id;
     const shopId = e.parameter.shop_id || "12017";
-    const tursoUrl = scriptProps.getProperty("TURSO_DATABASE_URL") || "https://yungchingbranchstore-steven0612.aws-ap-northeast-1.turso.io";
-    const tursoToken = scriptProps.getProperty("TURSO_AUTH_TOKEN") || "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhIjoicnciLCJpYXQiOjE3OTUxNzk0MTcsImlkIjoiMDFhMWY5MDctNmQwMS03MjdkLWJkNWQtZjJmZTI3ZTE0OWExIiwia2lkIjoiUGtZTm9rMU9pRGFlVW1GNXZsVDJKbmJaTUtDSmZlZGZLZFFncFI0RlFMdyIsInJpZCI6ImQwMDA1ZmMyLTk0MTMtNDc5Yy1hZTY3LWFhNDliMGJhZDRjNCJ9.aexx6RjPmK42KGAGQP2zihQZv53w9wjkPtNdB-MMb7gA51JHJDhDEavmfeE3NSUnhD9QEYWukpod2oqeg1c2Dw";
+    const tursoUrl = scriptProps.getProperty("D1_API_URL") || "https://yungching-d1-api.agent-tools-cloudflare.workers.dev";
+    const tursoToken = scriptProps.getProperty("D1_AUTH_TOKEN") || "yc_adm_cdc8c8ebaa27c35405421caf9c56d10e61b155b8";
 
     if (!tursoUrl || !tursoToken) {
       return ContentService.createTextOutput(JSON.stringify({ error: "Missing Turso config" })).setMimeType(ContentService.MimeType.JSON);
@@ -154,8 +154,8 @@ function doPost(e) {
     const lineToken = scriptProps.getProperty("LINE_CHANNEL_ACCESS_TOKEN");
     const githubToken = scriptProps.getProperty("GITHUB_TOKEN");
     const githubRepo = scriptProps.getProperty("GITHUB_REPO") || "muajamursalin-svg/yungching_591_compare";
-    const tursoUrl = scriptProps.getProperty("TURSO_DATABASE_URL") || "https://yungchingbranchstore-steven0612.aws-ap-northeast-1.turso.io";
-    const tursoToken = scriptProps.getProperty("TURSO_AUTH_TOKEN") || "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhIjoicnciLCJpYXQiOjE3OTUxNzk0MTcsImlkIjoiMDFhMWY5MDctNmQwMS03MjdkLWJkNWQtZjJmZTI3ZTE0OWExIiwia2lkIjoiUGtZTm9rMU9pRGFlVW1GNXZsVDJKbmJaTUtDSmZlZGZLZFFncFI0RlFMdyIsInJpZCI6ImQwMDA1ZmMyLTk0MTMtNDc5Yy1hZTY3LWFhNDliMGJhZDRjNCJ9.aexx6RjPmK42KGAGQP2zihQZv53w9wjkPtNdB-MMb7gA51JHJDhDEavmfeE3NSUnhD9QEYWukpod2oqeg1c2Dw";
+    const tursoUrl = scriptProps.getProperty("D1_API_URL") || "https://yungching-d1-api.agent-tools-cloudflare.workers.dev";
+    const tursoToken = scriptProps.getProperty("D1_AUTH_TOKEN") || "yc_adm_cdc8c8ebaa27c35405421caf9c56d10e61b155b8";
     const liffUrl = scriptProps.getProperty("LIFF_URL") || "https://muajamursalin-svg.github.io/yungching_591_compare/";
 
     for (let i = 0; i < events.length; i++) {

@@ -7,7 +7,7 @@ import urllib.request
 import ssl
 from datetime import datetime, timezone, timedelta
 from typing import List, Dict, Any, Optional, Tuple
-from turso_client import TursoClient
+from turso_client import TursoClient, diff_sync_shop_snapshot
 from address_utils import normalize_road_name, normalize_taiwan_address
 
 TAIWAN_TZ = timezone(timedelta(hours=8))
@@ -191,17 +191,17 @@ class T591ShopCrawler:
                 updated_at=excluded.updated_at;
         """
 
-        # 1.5 僅在有成功獲取到物件時清理既有快照，避免抓取異常時誤刪
-        if houses:
-            self.db.execute("DELETE FROM t591_houses WHERE shop_id = ?;", [shop_id])
-        else:
-            print(f"[Warn] 591 本次未抓取到物件，保留現有 Turso 快照不作刪除。")
+        # 1.5 僅在有成功獲取到物件時進行差分同步，避免抓取異常時誤刪
+        if not houses:
+            print(f"[Warn] 591 本次未抓取到物件，保留現有快照不作刪除。")
             return
 
+        incoming_items = []
+        compare_cols = ["title", "price", "reg_area", "floor", "all_floor", "room", "county", "district", "street", "community_name", "cover"]
         for h in houses:
             hid = str(h.get("id"))
             p_val = self.parse_price(h.get("price", ""))
-            
+
             per_area_str = h.get("perarea_str", "")
             per_val = 0.0
             per_m = re.search(r'([\d.]+)', per_area_str)
@@ -219,37 +219,63 @@ class T591ShopCrawler:
             raw_age = str(h.get("houseage", "")).strip()
             age_val = float(raw_age) if raw_age.replace(".", "").isdigit() else 0.0
 
+            title_val = h.get("fulladdress") or h.get("address") or ""
+            reg_area_val = float(h.get("area") or 0.0)
+            county_val = h.get("regionname") or ""
+            district_val = h.get("sectionname") or ""
+            street_val = normalize_road_name(h.get("street_name") or "")
+            comm_val = re.sub(r'<[^>]+>', '', h.get("cases_name") or "").strip()
+            cover_val = h.get("cover") or ""
+
             params = [
                 hid,
                 shop_id,
-                h.get("fulladdress") or h.get("address") or "",
+                title_val,
                 p_val,
                 h.get("price") or "",
                 per_val,
-                float(h.get("area") or 0.0),
+                reg_area_val,
                 float(h.get("mainarea") or 0.0),
                 float(h.get("groundarea") or 0.0),
                 fl,
                 allfl,
                 room,
                 h.get("layout") or "",
-                h.get("regionname") or "",
-                h.get("sectionname") or "",
-                normalize_road_name(h.get("street_name") or ""),
-                re.sub(r'<[^>]+>', '', h.get("cases_name") or "").strip(),
+                county_val,
+                district_val,
+                street_val,
+                comm_val,
                 h.get("kind_name") or "",
                 shape,
                 age_val,
-                h.get("cover") or "",
+                cover_val,
                 now_str
             ]
-            batch_stmts.append((upsert_sql, params))
-            if len(batch_stmts) >= 50:
-                self.db.batch(batch_stmts)
-                batch_stmts = []
+            cmp_dict = {
+                "title": title_val,
+                "price": p_val,
+                "reg_area": reg_area_val,
+                "floor": fl,
+                "all_floor": allfl,
+                "room": room,
+                "county": county_val,
+                "district": district_val,
+                "street": street_val,
+                "community_name": comm_val,
+                "cover": cover_val,
+            }
+            incoming_items.append((hid, params, cmp_dict))
 
-        if batch_stmts:
-            self.db.batch(batch_stmts)
+        diff_sync_shop_snapshot(
+            db_client=self.db,
+            table_name="t591_houses",
+            shop_col="shop_id",
+            shop_val=shop_id,
+            incoming_items=incoming_items,
+            upsert_sql=upsert_sql,
+            compare_cols=compare_cols,
+            allow_delete=True,
+        )
 
     @staticmethod
     def parse_floor_range(h: Dict[str, Any]):
