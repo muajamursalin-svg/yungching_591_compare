@@ -91,9 +91,12 @@ class T591ShopCrawler:
 
     def fetch_all_houses(self, shop_id: str) -> List[Dict[str, Any]]:
         all_houses = []
+        seen_ids = set()
         first_row = 0
         agent_name = ""
-        
+        expected_total = 0
+        self.last_crawl_complete = True
+
         while True:
             params = {
                 "module": "shop",
@@ -105,21 +108,51 @@ class T591ShopCrawler:
                 "device": "pc",
                 "timestamp": int(time.time() * 1000)
             }
-            res = requests.get(self.BASE_URL, params=params, headers=self.HEADERS, timeout=15)
-            res.raise_for_status()
-            data = res.json()
+            data = None
+            for attempt in range(1, 4):
+                try:
+                    res = requests.get(self.BASE_URL, params=params, headers=self.HEADERS, timeout=15)
+                    res.raise_for_status()
+                    data = res.json()
+                    break
+                except Exception as e:
+                    print(f"  [!] 591 抓取 firstRow={first_row} 異常 (嘗試 {attempt}/3): {e}")
+                    if attempt < 3:
+                        time.sleep(1.2 * attempt)
+
+            if data is None:
+                self.last_crawl_complete = False
+                break
+
+            if not expected_total:
+                raw_tot = data.get("records") or data.get("total") or 0
+                try:
+                    expected_total = int(str(raw_tot).replace(",", ""))
+                except (TypeError, ValueError):
+                    expected_total = 0
+
             items = data.get("data", [])
-            
             if not items:
                 break
-                
-            all_houses.extend(items)
+
+            for it in items:
+                hid = str(it.get("id") or it.get("houseid") or "")
+                if hid and hid in seen_ids:
+                    continue
+                if hid:
+                    seen_ids.add(hid)
+                all_houses.append(it)
+
             if not agent_name and items:
                 agent_name = items[0].get("linkman", "")
 
             print(f"  [591 店鋪 {shop_id}] 已抓取 {len(all_houses)} 筆物件...")
             first_row += len(items)
             time.sleep(0.3)
+
+        if expected_total > 0 and len(all_houses) < expected_total * 0.8:
+            print(f"  [Warn] 591 預期 {expected_total} 筆，實際僅抓取 {len(all_houses)} 筆，標記為不完整抓取。")
+            self.last_crawl_complete = False
 
         # 針對土地物件 (shape == 0 或 kind_name == '土地')，若 street_name 缺失段名，統一透過輕量查詢內部結構化資料補齊
         land_items = [
@@ -274,7 +307,7 @@ class T591ShopCrawler:
             incoming_items=incoming_items,
             upsert_sql=upsert_sql,
             compare_cols=compare_cols,
-            allow_delete=True,
+            allow_delete=getattr(self, "last_crawl_complete", True),
         )
 
     @staticmethod

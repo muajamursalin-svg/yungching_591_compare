@@ -451,9 +451,6 @@ function doPost(e) {
 
           // ── 情境 C：使用者已存有網址，但這次輸入了不同網址 ──
           if (savedUrl && !isSameUrl(savedUrl, userMsg, platform)) {
-            // 🚨 做法 B：立即掛起待確認鎖定，防止其他平台插隊
-            acquireUserQueryLock(tursoUrl, tursoToken, userId, platform, shopId);
-
             const confirmQuickReply = {
               items: [
                 {
@@ -491,7 +488,7 @@ function doPost(e) {
               `📌 原預設網址：\n${savedUrl}\n\n` +
               `🆕 新輸入網址：\n${userMsg}\n\n` +
               `請問是否要將未來的快捷查詢更新以此新網址為主？\n\n` +
-              `（系統已暫時鎖定本次查詢，請直接點選下方選項）`,
+              `（請直接點選下方選項以啟動比對）`,
               confirmQuickReply
             );
             continue;

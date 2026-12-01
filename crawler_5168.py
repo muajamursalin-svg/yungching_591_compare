@@ -124,6 +124,7 @@ class HousePrice5168Crawler:
             headers["User-Agent"] = self.DEFAULT_HEADERS["User-Agent"]
 
         all_raw_cases: List[Dict[str, Any]] = []
+        seen_sids = set()
         page = 1
         total_pages = 1
         total_items = 0
@@ -183,7 +184,13 @@ class HousePrice5168Crawler:
                         page_success = True
                         break
 
-                    all_raw_cases.extend(raw_cases)
+                    for c in raw_cases:
+                        sid_str = str(c.get("sid") or "")
+                        if sid_str and sid_str in seen_sids:
+                            continue
+                        if sid_str:
+                            seen_sids.add(sid_str)
+                        all_raw_cases.append(c)
                     via_label = "(via GAS)" if use_gas_proxy else ""
                     print(f"[+] 5168 第 {page}/{total_pages} 頁抓取成功 {via_label}，累計 {len(all_raw_cases)}/{total_items} 筆")
                     page_success = True

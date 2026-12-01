@@ -150,12 +150,20 @@ class InventoryComparator:
         """
         檢查 1 分鐘 (60 秒) 內是否已有該店鋪的比對報告，若有則直接回傳快取結果
         """
-        sql = """
-            SELECT * FROM compare_reports 
-            WHERE shop_id = ? 
-            ORDER BY created_at DESC LIMIT 1;
-        """
-        rows = self.db.execute(sql, [shop_id])
+        if platform:
+            sql = """
+                SELECT * FROM compare_reports 
+                WHERE shop_id = ? AND platform = ?
+                ORDER BY created_at DESC LIMIT 1;
+            """
+            rows = self.db.execute(sql, [shop_id, platform])
+        else:
+            sql = """
+                SELECT * FROM compare_reports 
+                WHERE shop_id = ? 
+                ORDER BY created_at DESC LIMIT 1;
+            """
+            rows = self.db.execute(sql, [shop_id])
         if not rows:
             return None
 
