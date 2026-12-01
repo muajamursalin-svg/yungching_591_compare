@@ -1012,9 +1012,9 @@
         const TURSO_URL = 'https://yungchingbranchstore-steven0612.aws-ap-northeast-1.turso.io/v2/pipeline';
         const TURSO_TOKEN = customToken || window.TURSO_READONLY_TOKEN || DEFAULT_TURSO_TOKEN;
 
-        async function queryTurso(sql, args = []) {
+        function buildTursoStmt(sql, args = []) {
           const stmt = { sql };
-          if (args.length > 0) {
+          if (args && args.length > 0) {
             stmt.args = args.map(a => {
               if (a === null || a === undefined) return { type: 'null' };
               if (typeof a === 'number') {
@@ -1025,31 +1025,13 @@
               return { type: 'text', value: a.toString() };
             });
           }
+          return stmt;
+        }
 
-          const res = await fetch(TURSO_URL, {
-            method: 'POST',
-            headers: {
-              'Authorization': `Bearer ${TURSO_TOKEN}`,
-              'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-              requests: [
-                { type: 'execute', stmt },
-                { type: 'close' }
-              ]
-            })
-          });
-
-          if (!res.ok) {
-            const errBody = await res.text();
-            throw new Error(`Turso HTTP Error ${res.status}: ${errBody}`);
-          }
-          const data = await res.json();
-          const first = data.results && data.results[0];
-          if (first && first.type === 'error') throw new Error(first.error.message);
-
-          const cols = (first.response?.result?.cols || []).map(c => c.name);
-          const rows = (first.response?.result?.rows || []).map(r => {
+        function parseTursoResultItem(resItem) {
+          if (resItem && resItem.type === 'error') throw new Error(resItem.error.message);
+          const cols = (resItem?.response?.result?.cols || []).map(c => c.name);
+          return (resItem?.response?.result?.rows || []).map(r => {
             const obj = {};
             cols.forEach((col, idx) => {
               const cell = r[idx];
@@ -1057,6 +1039,35 @@
             });
             return obj;
           });
+        }
+
+        async function queryTursoBatch(queries) {
+          const requests = queries.map(q => ({
+            type: 'execute',
+            stmt: buildTursoStmt(q.sql, q.args || [])
+          }));
+          requests.push({ type: 'close' });
+
+          const res = await fetch(TURSO_URL, {
+            method: 'POST',
+            headers: {
+              'Authorization': `Bearer ${TURSO_TOKEN}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ requests })
+          });
+
+          if (!res.ok) {
+            const errBody = await res.text();
+            throw new Error(`Turso HTTP Error ${res.status}: ${errBody}`);
+          }
+          const data = await res.json();
+          const results = data.results || [];
+          return queries.map((_, idx) => parseTursoResultItem(results[idx]));
+        }
+
+        async function queryTurso(sql, args = []) {
+          const [rows] = await queryTursoBatch([{ sql, args }]);
           return rows;
         }
 
@@ -1100,16 +1111,14 @@
             const itemSql = "SELECT * FROM compare_items WHERE report_id = ? ORDER BY status, id;";
             items.value = await queryTurso(itemSql, [report.value.report_id]);
 
-            // 查詢最新永慶分店庫存即時統計
-            try {
-              const ycData = await queryTurso("SELECT COUNT(*) as cnt, MAX(updated_at) as latest_sync FROM yungching_houses;");
-              if (ycData && ycData.length > 0) {
-                liveYcCount.value = ycData[0].cnt;
-                liveYcSyncTime.value = ycData[0].latest_sync;
-              }
-            } catch (err) {
-              console.warn("無法取得最新分店庫存資訊:", err);
+            // 先顯示報告內的庫存快照，再於背景非同步更新最新永慶分店庫存統計（不阻塞畫面顯示）
+            if (report.value.yc_inventory_count !== null && report.value.yc_inventory_count !== undefined) {
+              liveYcCount.value = report.value.yc_inventory_count;
             }
+            if (report.value.yc_synced_at) {
+              liveYcSyncTime.value = report.value.yc_synced_at;
+            }
+            refreshLiveYcStatsAsync();
 
           } catch (e) {
             error.value = e.message;
@@ -1129,22 +1138,100 @@
           }
         }
 
+        const WATCH_CACHE_TTL_MS = 30 * 60 * 1000;
+
+        function getWatchCacheKey() {
+          return `watch_report_cache:${shopId}:${watchPlatform}:${watchSince || 'latest'}`;
+        }
+
+        function readWatchCache() {
+          try {
+            const raw = localStorage.getItem(getWatchCacheKey());
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            if (!parsed || !parsed.report || !Array.isArray(parsed.items)) return null;
+            if (Date.now() - (parsed.cachedAt || 0) > WATCH_CACHE_TTL_MS) return null;
+            return parsed;
+          } catch (_) {
+            return null;
+          }
+        }
+
+        function writeWatchCache(rptRow, itemRows) {
+          try {
+            if (!rptRow || !rptRow.report_id) return;
+            localStorage.setItem(getWatchCacheKey(), JSON.stringify({
+              report: rptRow,
+              items: itemRows || [],
+              cachedAt: Date.now()
+            }));
+          } catch (_) {}
+        }
+
+        function refreshLiveYcStatsAsync() {
+          queryTurso("SELECT COUNT(*) as cnt, MAX(updated_at) as latest_sync FROM yungching_houses;")
+            .then(ycData => {
+              if (ycData && ycData.length > 0) {
+                liveYcCount.value = ycData[0].cnt;
+                liveYcSyncTime.value = ycData[0].latest_sync;
+              }
+            })
+            .catch(err => {
+              console.warn("無法取得最新分店庫存資訊:", err);
+            });
+        }
+
+        async function refreshReportSilently(cachedReportId) {
+          try {
+            let rptSql = "SELECT * FROM compare_reports WHERE shop_id = ? AND platform = ? ";
+            const rptArgs = [shopId, watchPlatform];
+            if (watchSince) {
+              rptSql += "AND created_at >= ? ";
+              rptArgs.push(watchSince);
+            }
+            rptSql += "ORDER BY created_at DESC LIMIT 1;";
+            const [rptRows] = await queryTursoBatch([{ sql: rptSql, args: rptArgs }]);
+            if (!rptRows || rptRows.length === 0) return;
+
+            const latestRpt = rptRows[0];
+            const targetId = latestRpt.report_id || cachedReportId;
+            const itemRows = await queryTurso(
+              "SELECT * FROM compare_items WHERE report_id = ? ORDER BY status, id;",
+              [targetId]
+            );
+            report.value = latestRpt;
+            items.value = itemRows;
+            if (latestRpt.yc_inventory_count !== null && latestRpt.yc_inventory_count !== undefined) {
+              liveYcCount.value = latestRpt.yc_inventory_count;
+            }
+            if (latestRpt.yc_synced_at) {
+              liveYcSyncTime.value = latestRpt.yc_synced_at;
+            }
+            writeWatchCache(latestRpt, itemRows);
+            refreshLiveYcStatsAsync();
+          } catch (err) {
+            console.warn("背景靜默更新報告失敗:", err);
+          }
+        }
+
         async function loadCompletedReportRow(rptRow) {
           report.value = rptRow;
           const itemSql = "SELECT * FROM compare_items WHERE report_id = ? ORDER BY status, id;";
-          items.value = await queryTurso(itemSql, [report.value.report_id]);
-          try {
-            const ycData = await queryTurso("SELECT COUNT(*) as cnt, MAX(updated_at) as latest_sync FROM yungching_houses;");
-            if (ycData && ycData.length > 0) {
-              liveYcCount.value = ycData[0].cnt;
-              liveYcSyncTime.value = ycData[0].latest_sync;
-            }
-          } catch (err) {
-            console.warn("無法取得最新分店庫存資訊:", err);
+          const itemRows = await queryTurso(itemSql, [report.value.report_id]);
+          items.value = itemRows;
+
+          if (rptRow.yc_inventory_count !== null && rptRow.yc_inventory_count !== undefined) {
+            liveYcCount.value = rptRow.yc_inventory_count;
           }
+          if (rptRow.yc_synced_at) {
+            liveYcSyncTime.value = rptRow.yc_synced_at;
+          }
+          writeWatchCache(rptRow, itemRows);
+
           watchingMode.value = false;
           loading.value = false;
           stopWatchTimers();
+          refreshLiveYcStatsAsync();
           if (navigator.vibrate) {
             try { navigator.vibrate([150, 80, 150]); } catch (_) {}
           }
@@ -1154,7 +1241,7 @@
           try {
             watchLastPollTime.value = new Date().toLocaleTimeString('zh-TW', { hour12: false });
 
-            // 1. 先查是否已經產出本次任務的新報告
+            // 1. 透過單次 Turso Pipeline 批次查詢：報告是否已產出 + 自己鎖定狀態 + 前方排隊清單
             let rptSql = "SELECT * FROM compare_reports WHERE shop_id = ? AND platform = ? ";
             const rptArgs = [shopId, watchPlatform];
             if (watchSince) {
@@ -1162,17 +1249,28 @@
               rptArgs.push(watchSince);
             }
             rptSql += "ORDER BY created_at DESC LIMIT 1;";
-            const rptRows = await queryTurso(rptSql, rptArgs);
+
+            const lockSql = "SELECT is_running, COALESCE(item_count, 0) as item_count, COALESCE(last_status, '') as last_status, locked_at FROM user_query_locks WHERE user_id = ? LIMIT 1;";
+            const qSql = `
+              SELECT q.user_id, q.platform, q.shop_id, q.locked_at, COALESCE(q.item_count, 0) as item_count, COALESCE(q.last_status, '') as last_status,
+                (SELECT r.total_591_count FROM compare_reports r WHERE r.shop_id = q.shop_id AND r.platform = q.platform ORDER BY r.created_at DESC LIMIT 1) as hist_count
+              FROM user_query_locks q
+              WHERE q.is_running = 1 AND q.user_id != ?
+              ORDER BY q.locked_at ASC;
+            `;
+
+            const [rptRows, lockRows, qRows] = await queryTursoBatch([
+              { sql: rptSql, args: rptArgs },
+              { sql: lockSql, args: [watchUser] },
+              { sql: qSql, args: [watchUser] }
+            ]);
+
             if (rptRows.length > 0) {
               await loadCompletedReportRow(rptRows[0]);
               return true;
             }
 
-            // 2. 查自己的任務鎖定與階段狀態
-            const lockRows = await queryTurso(
-              "SELECT is_running, COALESCE(item_count, 0) as item_count, COALESCE(last_status, '') as last_status, locked_at FROM user_query_locks WHERE user_id = ? LIMIT 1;",
-              [watchUser]
-            );
+            // 2. 更新自己的任務鎖定與階段狀態
             if (lockRows.length > 0) {
               const lk = lockRows[0];
               watchItemCount.value = parseInt(lk.item_count) || 0;
@@ -1189,15 +1287,7 @@
               else watchStage.value = 'QUEUED';
             }
 
-            // 3. 查目前前方排隊任務 (放寬至 2 小時內有效，避免壅塞時遺漏排隊中的任務)
-            const qSql = `
-              SELECT q.user_id, q.platform, q.shop_id, q.locked_at, COALESCE(q.item_count, 0) as item_count, COALESCE(q.last_status, '') as last_status,
-                (SELECT r.total_591_count FROM compare_reports r WHERE r.shop_id = q.shop_id AND r.platform = q.platform ORDER BY r.created_at DESC LIMIT 1) as hist_count
-              FROM user_query_locks q
-              WHERE q.is_running = 1 AND q.user_id != ?
-              ORDER BY q.locked_at ASC;
-            `;
-            const qRows = await queryTurso(qSql, [watchUser]);
+            // 3. 整理前方排隊任務 (放寬至 2 小時內有效，避免壅塞時遺漏排隊中的任務)
             const nowMs = Date.now();
             let totalEst = 0;
             const active = [];
@@ -1263,8 +1353,26 @@
         }
 
         async function startWatchMode() {
-          loading.value = false;
-          watchingMode.value = true;
+          // 1. 優先檢查本地快取：若剛查詢過，直接 0 秒渲染報告並在背景靜默同步最新狀態
+          const cached = readWatchCache();
+          if (cached) {
+            report.value = cached.report;
+            items.value = cached.items;
+            if (cached.report.yc_inventory_count !== null && cached.report.yc_inventory_count !== undefined) {
+              liveYcCount.value = cached.report.yc_inventory_count;
+            }
+            if (cached.report.yc_synced_at) {
+              liveYcSyncTime.value = cached.report.yc_synced_at;
+            }
+            watchingMode.value = false;
+            loading.value = false;
+            refreshReportSilently(cached.report.report_id);
+            return;
+          }
+
+          // 2. 無快取時先顯示「載入中」並檢查一次資料庫；確認還沒完成才進入「排隊等待中」畫面
+          loading.value = true;
+          watchingMode.value = false;
           watchPollStopped.value = false;
           if (watchSince) {
             const startMs = new Date(watchSince.replace(' ', 'T') + '+08:00').getTime();
@@ -1272,15 +1380,19 @@
               watchElapsedSec.value = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
             }
           }
-          if (watchElapsedTimer) clearInterval(watchElapsedTimer);
-          watchElapsedTimer = setInterval(() => {
-            if (!document.hidden && watchingMode.value && watchStage.value !== 'ERROR') {
-              watchElapsedSec.value += 1;
-            }
-          }, 1000);
 
           const done = await pollWatchOnce();
-          if (!done) scheduleNextWatchPoll();
+          if (!done) {
+            loading.value = false;
+            watchingMode.value = true;
+            if (watchElapsedTimer) clearInterval(watchElapsedTimer);
+            watchElapsedTimer = setInterval(() => {
+              if (!document.hidden && watchingMode.value && watchStage.value !== 'ERROR') {
+                watchElapsedSec.value += 1;
+              }
+            }, 1000);
+            scheduleNextWatchPoll();
+          }
         }
 
         async function manualRefreshWatch() {

@@ -185,6 +185,7 @@ CREATE TABLE IF NOT EXISTS compare_reports (
 );
 
 CREATE INDEX IF NOT EXISTS idx_compare_cache ON compare_reports (user_id, shop_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_compare_shop_platform ON compare_reports (shop_id, platform, created_at DESC);
 
 -- 比對報告明細表 (LIFF 前端主要查詢來源)
 CREATE TABLE IF NOT EXISTS compare_items (

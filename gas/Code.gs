@@ -215,7 +215,7 @@ function doPost(e) {
             `📈 個人累計查詢: 第 ${count} 次\n` +
             (queueMsg ? `\n${queueMsg}\n\n` : `\n`) +
             `⏳ 點擊下方【📊 即時查看進度與結果】可自動更新排隊與比對進度，完成後直接顯示報告！`,
-            null,
+            latestShops,
             null,
             getTrackingButtons(liffUrl, userId, platform, shopId, lockSince),
             buildPromoExtraMessages(getTotalShopCount(latestShops), liffUrl)
@@ -229,12 +229,13 @@ function doPost(e) {
           if (userLock && userLock.is_locked && !isSamePendingLock) {
             const platName = userLock.platform === "5168" ? "5168" : (userLock.platform === "rakuya" ? "樂屋網" : "591");
             const queueMsg = getQueueStatusMessage(tursoUrl, tursoToken, userId);
+            const userShops = getUserSavedShops(tursoUrl, tursoToken, userId);
             replyLineMessage(lineToken, replyToken,
               `⏳ 目前查詢中 請稍後\n\n` +
               `系統正為您處理【${platName}】店鋪比對。\n` +
               (queueMsg ? `${queueMsg}\n\n` : `\n`) +
               `為確保資料正確性，一次僅能查詢一個平台，可點擊下方即時查看進度。`,
-              null,
+              userShops,
               null,
               getTrackingButtons(liffUrl, userId, userLock.platform, userLock.shop_id, userLock.locked_at)
             );
@@ -259,7 +260,7 @@ function doPost(e) {
             `📈 個人累計查詢: 第 ${count} 次\n` +
             (queueMsg ? `\n${queueMsg}\n\n` : `\n`) +
             `⏳ 點擊下方【📊 即時查看進度與結果】可自動更新排隊與比對進度，完成後直接顯示報告！`,
-            null,
+            userShops,
             null,
             getTrackingButtons(liffUrl, userId, platform, shopId, lockSince),
             buildPromoExtraMessages(getTotalShopCount(userShops), liffUrl)
@@ -330,7 +331,7 @@ function doPost(e) {
               `系統正為您處理【${platName} (${userLock.shop_id})】店鋪比對。\n` +
               (queueMsg ? `${queueMsg}\n\n` : `\n`) +
               `點擊下方【📊 即時查看進度與結果】可即時追蹤進度，完成後將自動顯示報告！`,
-              null,
+              userShops,
               null,
               getTrackingButtons(liffUrl, userId, userLock.platform, userLock.shop_id, userLock.locked_at)
             );
@@ -386,7 +387,7 @@ function doPost(e) {
               `📈 個人累計查詢: 第 ${newCnt} 次\n` +
               (queueMsg ? `\n${queueMsg}\n\n` : `\n`) +
               `⏳ 點擊下方【📊 即時查看進度與結果】可自動更新排隊與比對進度，完成後直接顯示報告！`,
-              null,
+              userShops,
               null,
               getTrackingButtons(liffUrl, userId, reqPlatform, shopId, lockSince),
               buildPromoExtraMessages(getTotalShopCount(userShops), liffUrl)
@@ -435,7 +436,7 @@ function doPost(e) {
               `系統正為您處理【${platName} (${userLock.shop_id})】店鋪比對。\n` +
               (queueMsg ? `${queueMsg}\n\n` : `\n`) +
               `點擊下方【📊 即時查看進度與結果】可即時追蹤進度，完成後將自動顯示報告！`,
-              null,
+              userShops,
               null,
               getTrackingButtons(liffUrl, userId, userLock.platform, userLock.shop_id, userLock.locked_at)
             );
@@ -556,7 +557,7 @@ function doPost(e) {
               memoryTip +
               (queueMsg ? `${queueMsg}\n\n` : ``) +
               `⏳ 點擊下方【📊 即時查看進度與結果】可自動更新排隊與比對進度，完成後直接顯示報告！`,
-              null,
+              userShops,
               null,
               getTrackingButtons(liffUrl, userId, platform, shopId, lockSince),
               buildPromoExtraMessages(getTotalShopCount(userShops), liffUrl)
@@ -1062,7 +1063,7 @@ function buildInteractiveMessage(text, userShops, liffUrl, customButtons) {
   const buttons = [];
   const quickItems = [];
 
-  // 1. 若有特定情境按鈕 (例如確認更新/單次比對/取消)
+  // 1. 若有特定情境按鈕 (例如確認更新/單次比對/取消/即時進度追蹤)
   if (customButtons && customButtons.length > 0) {
     customButtons.forEach(btn => {
       buttons.push({
@@ -1072,11 +1073,21 @@ function buildInteractiveMessage(text, userShops, liffUrl, customButtons) {
         height: "sm",
         action: btn.action
       });
-      quickItems.push({
-        type: "action",
-        action: btn.action
-      });
+      if (btn.action && btn.action.type !== "uri") {
+        quickItems.push({
+          type: "action",
+          action: btn.action
+        });
+      }
     });
+
+    // 若同時傳入 userShops，將已輸入過的店鋪加入 Quick Reply（輸入框上方快捷列）
+    if (userShops) {
+      const savedQr = buildQuickReply(userShops);
+      if (savedQr && savedQr.items) {
+        savedQr.items.forEach(item => quickItems.push(item));
+      }
+    }
   } else if (userShops) {
     // 2. 依照使用者已綁定平台動態產生
     if (userShops.url_591) {
@@ -1309,6 +1320,15 @@ function replyLineMessage(token, replyToken, text, userShops, liffUrl, customBut
     messages = messages.concat(extraMessages);
   }
   messages = messages.slice(0, 5);
+
+  // LINE 規範：一次回覆多則訊息時，quickReply 必須掛在最後一則訊息上才會顯示
+  if (messages.length > 1 && msgObj.quickReply) {
+    const lastMsg = messages[messages.length - 1];
+    if (lastMsg !== msgObj && !lastMsg.quickReply) {
+      lastMsg.quickReply = msgObj.quickReply;
+      delete msgObj.quickReply;
+    }
+  }
 
   const payload = {
     replyToken: replyToken,
@@ -1593,7 +1613,7 @@ function handleGetLatestReport(tursoUrl, tursoToken, lineToken, replyToken, user
                 `⏳ 您的【${platName} (${lObj.shop_id})】比對作業仍在排隊／處理中！\n\n` +
                 (queueMsg ? `${queueMsg}\n\n` : "") +
                 `點擊下方【📊 即時查看進度與結果】可自動更新直到完成！`,
-                null,
+                userShops,
                 null,
                 getTrackingButtons(liffUrl, userId, lObj.platform, lObj.shop_id, lObj.locked_at)
               );
