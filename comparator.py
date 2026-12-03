@@ -1028,10 +1028,15 @@ class InventoryComparator:
                         "cover": r.get("cover")
                     })
 
-        # 3. 取得永慶所有分店在庫物件
+        # 3. 取得永慶所有分店在庫物件 (僅撈取比對所需欄位，避免傳輸 case_feature 等大欄位)
         yc_list = self.db.execute(
             """
-            SELECT y.*, b.name as branch_name 
+            SELECT y.case_sid, y.branch_id, y.case_name, y.case_type, y.purpose,
+                   y.county, y.district, y.address, y.community_name,
+                   y.price, y.reg_area, y.main_area, y.land_area,
+                   y.from_floor, y.to_floor, y.up_floor,
+                   y.room, y.living_room, y.bath_room, y.build_age, y.updated_at,
+                   b.name as branch_name 
             FROM yungching_houses y
             LEFT JOIN branches b ON y.branch_id = b.branch_id
             WHERE y.status IS NULL OR y.status = 'ONLINE';
@@ -1052,6 +1057,20 @@ class InventoryComparator:
             print(f"[Warn] 讀取 internal_active_houses 失敗: {e}")
 
         print(f"{platform} 待比對: {len(std_houses)} 筆 | 永慶分店在庫: {yc_inventory_count} 筆 (最新同步: {yc_synced_at})")
+
+        # 依縣市預先分桶，避免每筆物件掃描跨縣市庫存 (100% 保留同縣市跨區比對邏輯)
+        yc_by_county: Dict[str, List[Dict[str, Any]]] = {}
+        for y in yc_list:
+            c_key = (y.get("county") or "").strip().replace("臺", "台")
+            yc_by_county.setdefault(c_key, []).append(y)
+
+        # 先將內網已上架指紋建為集合，迴圈內僅做記憶體檢查，最後再整批刪除
+        active_internal_fps = {
+            item.get("property_fingerprint")
+            for item in internal_list
+            if item.get("property_fingerprint")
+        }
+        to_delete_fps = set()
 
         matched_count = 0
         price_diff_count = 0
@@ -1083,23 +1102,21 @@ class InventoryComparator:
             h_url = h.get("url") or ""
             addr_val = f"{h.get('county') or ''}{h.get('district') or ''}{h.get('street') or ''}".strip()
 
-            best_match, status, reason, confidence = self.match_house(h, yc_list, internal_list=internal_list)
+            h_county_key = (h.get("county") or "").strip().replace("臺", "台")
+            candidates_yc = yc_by_county.get(h_county_key, []) if h_county_key else yc_list
+            best_match, status, reason, confidence = self.match_house(h, candidates_yc, internal_list=internal_list)
 
             if status == "NORMAL":
                 matched_count += 1
-                # 若該物件外網已正常在售，自動畢業清理 internal_active_houses 內網暫存
-                try:
+                # 若該物件外網已正常在售，登記待畢業清理之 internal_active_houses 指紋
+                if active_internal_fps:
                     h_fp = generate_property_fingerprint(
                         h.get("county"), h.get("district"), h.get("street"),
                         h.get("floor"), h.get("price"), area_val,
                         is_land=is_land
                     )
-                    self.db.execute(
-                        "DELETE FROM internal_active_houses WHERE status = 'ACTIVE' AND property_fingerprint = ?;",
-                        [h_fp]
-                    )
-                except Exception as e:
-                    print(f"[Warn] 自動畢業清理 internal_active_houses 失敗: {e}")
+                    if h_fp in active_internal_fps:
+                        to_delete_fps.add(h_fp)
             elif status == "INTERNAL_ACTIVE":
                 internal_active_count += 1
             elif status == "PRICE_MISMATCH":
@@ -1126,6 +1143,24 @@ class InventoryComparator:
                     None, None, None, None, None,
                     status, reason, confidence, now_str, platform, addr_val
                 ))
+
+        # 3.4 整批畢業清理已於外網正常在售的 internal_active_houses 暫存紀錄
+        if to_delete_fps:
+            try:
+                fp_list = list(to_delete_fps)
+                del_stmts = []
+                for i in range(0, len(fp_list), 50):
+                    chunk = fp_list[i:i + 50]
+                    placeholders = ", ".join(["?"] * len(chunk))
+                    del_stmts.append((
+                        f"DELETE FROM internal_active_houses WHERE status = 'ACTIVE' AND property_fingerprint IN ({placeholders});",
+                        chunk
+                    ))
+                for i in range(0, len(del_stmts), 50):
+                    self.db.batch(del_stmts[i:i + 50])
+                print(f"🧹 已整批畢業清理 {len(fp_list)} 筆 internal_active_houses 紀錄。")
+            except Exception as e:
+                print(f"[Warn] 自動畢業清理 internal_active_houses 失敗: {e}")
 
         # 3.5 清理此店鋪先前的歷史比對報告 (確保資料庫只保留最新報告，避免累積重複歷史紀錄)
         try:

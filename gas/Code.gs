@@ -1064,11 +1064,25 @@ function buildInteractiveMessage(text, userShops, liffUrl, customButtons) {
       }
     });
 
-    // 若同時傳入 userShops，將已輸入過的店鋪加入 Quick Reply（輸入框上方快捷列）
+    // 若同時傳入 userShops，將已輸入過的店鋪加入卡片底部實體按鈕 (PC/手機皆可點) 與 Quick Reply
     if (userShops) {
       const savedQr = buildQuickReply(userShops);
       if (savedQr && savedQr.items) {
-        savedQr.items.forEach(item => quickItems.push(item));
+        savedQr.items.forEach(item => {
+          quickItems.push(item);
+          const lbl = item.action?.label || "";
+          let color = "#64748b";
+          if (lbl.indexOf("591") !== -1) color = "#ff7700";
+          else if (lbl.indexOf("5168") !== -1) color = "#0084ff";
+          else if (lbl.indexOf("樂屋網") !== -1) color = "#e60012";
+          buttons.push({
+            type: "button",
+            style: "primary",
+            color: color,
+            height: "sm",
+            action: item.action
+          });
+        });
       }
     }
   } else if (userShops) {
@@ -1908,29 +1922,6 @@ function buildPromoFlexMessage(ad, baseUrl, isWaiting) {
         label: String(ad.buttonText || "前往查看").slice(0, 20),
         uri: linkUrl
       }
-    });
-  }
-  if (isWaiting !== false) {
-    footerContents.push({
-      type: "box",
-      layout: "vertical",
-      backgroundColor: "#FEF3C7",
-      borderColor: "#F59E0B",
-      borderWidth: "1px",
-      cornerRadius: "md",
-      paddingAll: "10px",
-      margin: linkUrl ? "md" : "none",
-      contents: [
-        {
-          type: "text",
-          text: "⏳ 目前比對中，請等待系統回傳庫存分析結果",
-          size: "sm",
-          weight: "bold",
-          color: "#B45309",
-          align: "center",
-          wrap: true
-        }
-      ]
     });
   }
   if (footerContents.length > 0) {

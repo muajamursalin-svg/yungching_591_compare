@@ -36,6 +36,8 @@ class TursoClient:
             "Authorization": f"Bearer {self.auth_token}",
             "Content-Type": "application/json"
         }
+        self.session = requests.Session()
+        self.session.headers.update(self.headers)
 
     def _format_arg(self, val: Any) -> Dict[str, Any]:
         """將 Python 變數格式化為 LibSQL 參數格式"""
@@ -66,7 +68,7 @@ class TursoClient:
         import time
         for attempt in range(3):
             try:
-                res = requests.post(self.pipeline_url, headers=self.headers, json=payload, timeout=35)
+                res = self.session.post(self.pipeline_url, json=payload, timeout=35)
                 res.raise_for_status()
                 data = res.json()
                 break
@@ -120,7 +122,7 @@ class TursoClient:
         import time
         for attempt in range(3):
             try:
-                res = requests.post(self.pipeline_url, headers=self.headers, json=payload, timeout=60)
+                res = self.session.post(self.pipeline_url, json=payload, timeout=60)
                 res.raise_for_status()
                 data = res.json()
                 break
