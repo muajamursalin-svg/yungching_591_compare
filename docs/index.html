@@ -319,9 +319,9 @@
               class="flex-1 min-w-[130px] text-center py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-medium hover:bg-emerald-700 transition-all">
               查看分店庫存網址
             </a>
-            <!-- 手動回報「內部網頁已上架」按鈕 (當狀態為查無外網資料時) -->
+            <!-- 手動回報「內部網頁已上架」按鈕 (當狀態為查無外網資料或規格不符無法判定時) -->
             <button 
-              v-if="item.status === 'NOT_FOUND'"
+              v-if="item.status === 'NOT_FOUND' || item.status === 'SPEC_MISMATCH'"
               @click="openReportModal(item)"
               class="flex-1 min-w-[130px] py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1 shadow-sm transition-all active:scale-95">
               <span>🟢</span> 回報內網已上架
@@ -1703,6 +1703,8 @@
             // 找出當前報告中所有相同物業的刊登物件 (包含本筆與重複刊登之他筆)
             const matchedItems = items.value.filter(it => isSameProperty(item, it));
             const matchedIds = matchedItems.map(it => it.id);
+            const notFoundDec = matchedItems.filter(it => it.status === 'NOT_FOUND').length;
+            const specDiffDec = matchedItems.filter(it => it.status === 'SPEC_MISMATCH').length;
             const countToChange = matchedItems.filter(it => it.status !== 'INTERNAL_ACTIVE').length;
 
             // 1. 寫入或更新 internal_active_houses 表
@@ -1733,17 +1735,24 @@
               if (baseArea > 0 && itArea > 0 && Math.abs(baseArea - itArea) > 1.5) {
                 itemReason = `🟢 內部網頁已上架 (建坪條件異常提示)\n• 異常警示：⚠️ 外網刊登【建坪 ${itArea} 坪】數值異常！(同仁確認內網登記約為 ${baseArea} 坪，請留意更正)\n• 查驗狀態：確認物件存在於I智慧內部 (${typeLabel})\n• 回報時間：${nowStr} (店頭同仁確認)\n• 說明：此物件經多維特徵判定已在庫，但此筆廣告建坪登打有誤，請同仁留意。`;
               }
-              await queryTurso("UPDATE compare_items SET status = 'INTERNAL_ACTIVE', diff_reason = ?, matched_case_sid = 'I智慧確認' WHERE id = ?;", [itemReason, it.id]);
+              await queryTurso(
+                "UPDATE compare_items SET status = 'INTERNAL_ACTIVE', diff_reason = ?, matched_case_sid = 'I智慧確認', matched_branch_id = NULL, matched_branch_name = NULL, matched_price = NULL, matched_url = NULL WHERE id = ?;",
+                [itemReason, it.id]
+              );
               it.status = 'INTERNAL_ACTIVE';
               it.diff_reason = itemReason;
               it.matched_case_sid = 'I智慧確認';
+              it.matched_branch_id = null;
+              it.matched_branch_name = null;
+              it.matched_price = null;
+              it.matched_url = null;
             }
 
             // 3. 更新 compare_reports 計數 (依實際受影響的筆數精準增減)
             if (report.value && report.value.report_id && countToChange > 0) {
               await queryTurso(
-                "UPDATE compare_reports SET not_found_count = MAX(0, not_found_count - ?), internal_active_count = internal_active_count + ? WHERE report_id = ?;",
-                [countToChange, countToChange, report.value.report_id]
+                "UPDATE compare_reports SET not_found_count = MAX(0, not_found_count - ?), spec_diff_count = MAX(0, spec_diff_count - ?), internal_active_count = internal_active_count + ? WHERE report_id = ?;",
+                [notFoundDec, specDiffDec, countToChange, report.value.report_id]
               );
             }
 

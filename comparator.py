@@ -758,6 +758,10 @@ class InventoryComparator:
         minor_diffs = []
 
         def make_return(st: str, rz: str):
+            if st == "SPEC_MISMATCH" and internal_list:
+                int_match = check_internal_match("")
+                if int_match[1] == "INTERNAL_ACTIVE":
+                    return int_match
             final_reason = rz
             if minor_diffs and st != "NOT_FOUND":
                 header = "📋 微幅細節參考：" if st == "NORMAL" else "📋 其他條件差異參考（供人工確認是否為同戶）："
