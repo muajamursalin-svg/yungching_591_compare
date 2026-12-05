@@ -1188,12 +1188,26 @@
             });
         }
 
-        function buildWatchReportSubqueries() {
+        function getWatchSinceWithSkew(sinceStr, skewSec = 60) {
+          if (!sinceStr) return '';
+          const ms = new Date(sinceStr.replace(' ', 'T') + '+08:00').getTime();
+          if (isNaN(ms)) return sinceStr;
+          const dt = new Date(ms - skewSec * 1000);
+          const fmt = new Intl.DateTimeFormat('sv-SE', {
+            timeZone: 'Asia/Taipei',
+            year: 'numeric', month: '2-digit', day: '2-digit',
+            hour: '2-digit', minute: '2-digit', second: '2-digit',
+            hour12: false
+          });
+          return fmt.format(dt);
+        }
+
+        function buildWatchReportSubqueries(ignoreSince = false) {
           let whereClause = "WHERE shop_id = ? AND platform = ? ";
           const rptArgs = [shopId, watchPlatform];
-          if (watchSince) {
+          if (watchSince && !ignoreSince) {
             whereClause += "AND created_at >= ? ";
-            rptArgs.push(watchSince);
+            rptArgs.push(getWatchSinceWithSkew(watchSince, 60));
           }
           const rptSql = `SELECT * FROM compare_reports ${whereClause}ORDER BY created_at DESC LIMIT 1;`;
           const itemSql = `SELECT * FROM compare_items WHERE report_id = (SELECT report_id FROM compare_reports ${whereClause}ORDER BY created_at DESC LIMIT 1) ORDER BY status, id;`;
@@ -1290,6 +1304,20 @@
                 watchPollStopped.value = true;
                 stopWatchTimers();
                 return true;
+              }
+              if (st === 'SUCCESS' && parseInt(lk.is_running, 10) === 0) {
+                const fallbackQueries = buildWatchReportSubqueries(true);
+                const [fbRptRows, fbItemRows] = await queryTursoBatch([
+                  { sql: fallbackQueries.rptSql, args: fallbackQueries.rptArgs },
+                  { sql: fallbackQueries.itemSql, args: fallbackQueries.rptArgs }
+                ]);
+                if (fbRptRows.length > 0) {
+                  const expectedTotal = parseInt(fbRptRows[0].total_591_count || 0, 10);
+                  if (expectedTotal === 0 || (Array.isArray(fbItemRows) && fbItemRows.length >= expectedTotal)) {
+                    await loadCompletedReportRow(fbRptRows[0], fbItemRows);
+                    return true;
+                  }
+                }
               }
               if (st === 'COMPARING') watchStage.value = 'COMPARING';
               else if (st === 'CRAWLING') watchStage.value = 'CRAWLING';
