@@ -319,12 +319,19 @@
               class="flex-1 min-w-[130px] text-center py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-medium hover:bg-emerald-700 transition-all">
               查看分店庫存網址
             </a>
-            <!-- 手動回報「內部網頁已上架」按鈕 (當狀態為查無外網資料或規格不符無法判定時) -->
+            <!-- 手動回報「內部網頁已上架」按鈕 (查無外網資料) -->
             <button 
-              v-if="item.status === 'NOT_FOUND' || item.status === 'SPEC_MISMATCH'"
+              v-if="item.status === 'NOT_FOUND'"
               @click="openReportModal(item)"
               class="flex-1 min-w-[130px] py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1 shadow-sm transition-all active:scale-95">
               <span>🟢</span> 回報內網已上架
+            </button>
+            <!-- 手動回報「判定不同戶・內網已在架上」按鈕 (價格不一致 / 規格不符) -->
+            <button 
+              v-if="item.status === 'PRICE_MISMATCH' || item.status === 'SPEC_MISMATCH'"
+              @click="openReportModal(item)"
+              class="w-full basis-full py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1 shadow-sm transition-all active:scale-95">
+              <span>🟢</span> 判定不同戶・內網已在架上
             </button>
             <!-- 手動回報「內網已下架」按鈕 (恢復為查無外網資料) -->
             <button 
@@ -731,6 +738,15 @@
             <span v-else class="text-emerald-700 font-bold">【土地】</span>
           </div>
           <div v-if="modalItem.t591_address" class="text-slate-500 font-mono">📍 {{ modalItem.t591_address }}</div>
+        </div>
+
+        <div v-if="modalItem.status === 'PRICE_MISMATCH' || modalItem.status === 'SPEC_MISMATCH'" class="bg-amber-50 text-amber-900 p-3 rounded-xl border border-amber-300 space-y-1">
+          <p class="text-xs font-bold flex items-center gap-1 text-amber-900">
+            <span>⚠️</span> 請先確認是否為「不同戶別」
+          </p>
+          <p class="text-[11px] text-amber-800 leading-relaxed">
+            請確認此物件與分店庫存為「不同戶別」且該戶已在 I 智慧內網上架；若為同一戶僅價格或規格標示有誤，請勿回報，應直接修正刊登內容。
+          </p>
         </div>
 
         <div class="bg-emerald-50 text-emerald-800 p-3.5 rounded-xl border border-emerald-200 text-center space-y-1">
@@ -1732,6 +1748,7 @@
             const matchedItems = items.value.filter(it => isSameProperty(item, it));
             const matchedIds = matchedItems.map(it => it.id);
             const notFoundDec = matchedItems.filter(it => it.status === 'NOT_FOUND').length;
+            const priceDiffDec = matchedItems.filter(it => it.status === 'PRICE_MISMATCH').length;
             const specDiffDec = matchedItems.filter(it => it.status === 'SPEC_MISMATCH').length;
             const countToChange = matchedItems.filter(it => it.status !== 'INTERNAL_ACTIVE').length;
 
@@ -1779,8 +1796,8 @@
             // 3. 更新 compare_reports 計數 (依實際受影響的筆數精準增減)
             if (report.value && report.value.report_id && countToChange > 0) {
               await queryTurso(
-                "UPDATE compare_reports SET not_found_count = MAX(0, not_found_count - ?), spec_diff_count = MAX(0, spec_diff_count - ?), internal_active_count = internal_active_count + ? WHERE report_id = ?;",
-                [notFoundDec, specDiffDec, countToChange, report.value.report_id]
+                "UPDATE compare_reports SET not_found_count = MAX(0, not_found_count - ?), price_diff_count = MAX(0, price_diff_count - ?), spec_diff_count = MAX(0, spec_diff_count - ?), internal_active_count = internal_active_count + ? WHERE report_id = ?;",
+                [notFoundDec, priceDiffDec, specDiffDec, countToChange, report.value.report_id]
               );
             }
 

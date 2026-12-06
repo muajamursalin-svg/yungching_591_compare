@@ -758,7 +758,7 @@ class InventoryComparator:
         minor_diffs = []
 
         def make_return(st: str, rz: str):
-            if st == "SPEC_MISMATCH" and internal_list:
+            if st in ("SPEC_MISMATCH", "PRICE_MISMATCH") and internal_list:
                 int_match = check_internal_match("")
                 if int_match[1] == "INTERNAL_ACTIVE":
                     return int_match
